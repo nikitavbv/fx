@@ -61,6 +61,7 @@ fx-types = { path = "../fx-types" }
 
 [dev-dependencies]
 rusqlite = { version = "0.38.0", features = ["bundled"] }
+scraper = "0.29.0"
 
 [target.'cfg(not(target_arch = "aarch64"))'.dependencies]
 tikv-jemallocator = "0.6.0"

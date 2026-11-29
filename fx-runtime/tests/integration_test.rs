@@ -1188,6 +1188,51 @@ async fn introspection_cron_running_state() {
 }
 
 #[tokio::test]
+async fn introspection_has_a_page_per_function() {
+    let client = init_fx_server().await;
+
+    let body = client.introspection_get("/functions/test-app").send().await.unwrap().text().await.unwrap();
+    let document = scraper::Html::parse_document(&body);
+
+    let title = scraper::Selector::parse("h1").unwrap();
+    let heading = document.select(&title).next().expect("expected a heading on the function page");
+    assert_eq!(heading.text().collect::<String>(), "function: test-app");
+
+    let body = client.introspection_get("/introspection").send().await.unwrap().text().await.unwrap();
+    let document = scraper::Html::parse_document(&body);
+
+    let function_link = scraper::Selector::parse(r#"a[href="/functions/test-app"]"#).unwrap();
+    assert!(document.select(&function_link).next().is_some(), "expected the functions table to link to the function page: {body}");
+}
+
+#[tokio::test]
+async fn introspection_lists_in_flight_requests() {
+    let client = init_fx_server().await;
+    let request_id = "introspection_lists_in_flight_requests";
+
+    let body = client.introspection_get("/fragments/functions/test-app/requests").send().await.unwrap().text().await.unwrap();
+    assert!(!body.contains(request_id), "expected the request to not be listed before it is issued: {body}");
+
+    let slow = tokio::spawn({
+        let request = client.get("/test/sleep").header("x-request-id", request_id).send();
+        async move { request.await.unwrap().text().await.unwrap() }
+    });
+
+    sleep(Duration::from_millis(100)).await;
+
+    let body = client.introspection_get("/fragments/functions/test-app/requests").send().await.unwrap().text().await.unwrap();
+    assert!(body.contains(request_id), "expected the in flight request to be listed: {body}");
+
+    let body = slow.await.unwrap();
+    assert!(!body.is_empty(), "expected the slow response to produce data");
+
+    sleep(Duration::from_millis(100)).await;
+
+    let body = client.introspection_get("/fragments/functions/test-app/requests").send().await.unwrap().text().await.unwrap();
+    assert!(!body.contains(request_id), "expected the finished request to be removed: {body}");
+}
+
+#[tokio::test]
 async fn sql_migrations_should_not_hang_under_concurrent_load() {
     let client = init_fx_server().await;
 
@@ -1392,3 +1437,4 @@ async fn init_fx_server() -> TestClient {
 // TODO: test what happens if function responds with incorrect type
 // TODO: test compiler error
 // TODO: test request bodies
+

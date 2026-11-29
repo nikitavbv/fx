@@ -16,7 +16,7 @@ use {
             resource::FunctionStreamResourceId,
         },
         effects::fetch::HttpStreamError,
-        tasks::management::{ManagementMessage, FunctionInvokedMessage},
+        tasks::management::{ManagementMessage, FunctionInvokedMessage, RequestEvent, RequestEventMessage},
     },
 };
 
@@ -81,9 +81,9 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
         let management_tx = self.management_tx.clone();
 
         Box::pin(async move {
-            let target_function_deployment = match target_function_deployment {
-                Some(v) => v,
-                None => {
+            let (target_function, target_function_deployment) = match (target_function, target_function_deployment) {
+                (Some(function_id), Some(deployment)) => (function_id, deployment),
+                _ => {
                     let mut response = Response::new(HttpBody::for_bytes(Bytes::from("no fx function found to handle this request.\n".as_bytes())));
                     *response.status_mut() = StatusCode::BAD_GATEWAY;
                     return Ok(response);
@@ -95,6 +95,12 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
                 .and_then(|v| v.to_str().ok())
                 .map(|v| v.to_owned())
                 .unwrap_or_else(|| ulid::Ulid::new().to_string());
+
+            let _ = management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
+                request_id: request_id.clone(),
+                function_id: target_function.clone(),
+                event: RequestEvent::Started,
+            }));
 
             if header.uri.path().starts_with(HTTP_PATH_NAMESPACE_INTERNAL) {
                 let mut response = Response::new(HttpBody::for_bytes(Bytes::from("not found.\n".as_bytes())));
@@ -156,6 +162,12 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
             if !response.headers().contains_key(HEADER_REQUEST_ID) && let Ok(request_id) = request_id.parse() {
                 response.headers_mut().insert(HEADER_REQUEST_ID, request_id);
             }
+
+            let _ = management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
+                request_id: request_id.clone(),
+                function_id: target_function,
+                event: RequestEvent::Finished,
+            }));
 
             let invoked_event = FunctionInvokedMessage {
                 request_id,

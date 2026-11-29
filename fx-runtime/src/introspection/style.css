@@ -7,6 +7,16 @@ body {
   padding: 16px;
 }
 
+a {
+  color: #9cdcfe;
+  text-decoration: none;
+}
+
+a:hover {
+  color: #dcdcaa;
+  text-decoration: underline;
+}
+
 header {
   display: flex;
   justify-content: space-between;

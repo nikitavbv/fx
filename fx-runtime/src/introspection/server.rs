@@ -1,6 +1,6 @@
 use {
     std::sync::Arc,
-    chrono::{DateTime, Utc},
+    chrono::{DateTime, Duration, Utc},
     tracing::error,
     serde::Deserialize,
     send_wrapper::SendWrapper,
@@ -261,14 +261,25 @@ async fn function_requests_rows(
 ) -> Response {
     let function_id = argument.function_id;
 
-    let rows: Vec<leptos::prelude::AnyView> = runtime_state.in_flight_requests().into_iter()
-        .filter(|request| request.function_id == function_id)
-        .map(|request| view! {
-            <tr>
-                <td class="mono">{request.request_id.clone()}</td>
-                <td class="number">{format!("{:.1}s", request.age_seconds)}</td>
-            </tr>
-        }.into_any())
+    let now = Utc::now();
+
+    let mut requests = runtime_state.in_flight_requests().into_iter()
+        .filter(|request| request.function_id.as_str() == function_id)
+        .collect::<Vec<_>>();
+
+    requests.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+
+    let rows: Vec<leptos::prelude::AnyView> = requests.into_iter()
+        .map(|request| {
+            let age = now - request.started_at;
+
+            view! {
+                <tr>
+                    <td class="mono">{request.request_id}</td>
+                    <td class="number">{format_age(age)}</td>
+                </tr>
+            }.into_any()
+        })
         .collect();
 
     let rows: Vec<leptos::prelude::AnyView> = if rows.is_empty() {
@@ -294,10 +305,6 @@ async fn function_page(
 ) -> Response {
     let function_id = argument.function_id;
 
-    let in_flight_count = runtime_state.in_flight_requests().into_iter()
-        .filter(|request| request.function_id == function_id)
-        .count();
-
     render_component(view! {
         <!DOCTYPE html>
         <html>
@@ -314,17 +321,6 @@ async fn function_page(
               <h1>{format!("function: {function_id}")}</h1>
               <div class="controls"><a href="/introspection">"← all functions"</a></div>
             </header>
-
-            <div class="summary">
-              <div class="summary-item">
-                <span class="label">function:</span>
-                <span class="value">{function_id.clone()}</span>
-              </div>
-              <div class="summary-item">
-                <span class="label">in flight:</span>
-                <span class="value">{in_flight_count}</span>
-              </div>
-            </div>
 
             <section>
               <h2>Requests</h2>
@@ -348,6 +344,14 @@ async fn function_page(
         </body>
         </html>
     })
+}
+
+fn format_age(age: Duration) -> String {
+    if age.num_milliseconds() < 1000 {
+        format!("{}ms", age.num_milliseconds())
+    } else {
+        format!("{:.1}s", age.num_milliseconds() as f64 / 1000.0)
+    }
 }
 
 fn format_datetime(dt: &DateTime<Utc>) -> String {
