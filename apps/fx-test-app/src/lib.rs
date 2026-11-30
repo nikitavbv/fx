@@ -97,6 +97,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/fetch/body-read-all", get(test_fetch_body_read_all))
             .route("/test/fetch/timeout", get(test_fetch_timeout))
             .route("/test/fetch/stream", get(test_fetch_stream))
+            .route("/test/fetch/delay/{seconds}", get(test_fetch_delay))
             .route("/test/fetch/body-unread", get(test_fetch_body_unread))
             .route("/test/log", get(test_log))
             .route("/test/log/span", get(test_log_span))
@@ -505,6 +506,11 @@ async fn test_fetch_timeout() -> &'static str {
         Err(FetchError::FunctionIncorrectResponse) => "incorrect response",
         Err(FetchError::RuntimeInternalError) => "internal runtime error",
     }
+}
+
+async fn test_fetch_delay(axum::extract::Path(seconds): axum::extract::Path<u64>) -> impl IntoResponse {
+    fetch(HttpRequest::get(format!("https://fxruntime.com/test/delay/{}", seconds.min(10))).unwrap())
+        .await.unwrap().into_body().into_response()
 }
 
 async fn test_fetch_stream() -> impl IntoResponse {
