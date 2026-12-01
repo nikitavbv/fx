@@ -15,6 +15,7 @@ use {
     futures::{FutureExt, StreamExt, TryStreamExt},
     rand::TryRngCore,
     send_wrapper::SendWrapper,
+    crate::tasks::management::{ManagementMessage, FetchEventMessage, FetchEvent},
     fx_types::abi::{
         ResourceMoveFromHostResult,
         UnitFuturePollResult,
@@ -315,6 +316,16 @@ pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, Funct
         match future.future.poll_unpin(&mut cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(result) => {
+                let management = function_state.runtime_services.management.clone();
+                let function_id = function_state.function_id.clone();
+                if management.send(ManagementMessage::FetchEvent(FetchEventMessage {
+                    function_id,
+                    fetch_id: resource_id,
+                    event: FetchEvent::Finished,
+                })).is_err() {
+                    warn!("failed to send fetch finished event to management thread.");
+                }
+
                 std::mem::drop(match resource_table.remove(resource_id.into()) {
                     Some(v) => v,
                     None => {
@@ -779,12 +790,26 @@ pub(super) fn fx_fetch_handler(
             }
         }
     };
+    let uri_for_log = request_uri_for_log.as_ref().ok().map(|uri| uri.to_string());
+
     let result = caller.data_mut().resource_set.fetch_result_futures.insert(FetchResultFuture {
         future: SendWrapper::new(result),
         uri: request_uri_for_log,
         started_at: Instant::now(),
         progress: SendWrapper::new(progress),
     });
+
+    let fetch_id: u64 = (&result).into();
+    let management = caller.data().runtime_services.management.clone();
+    let function_id = caller.data().function_id.clone();
+
+    if management.send(ManagementMessage::FetchEvent(FetchEventMessage {
+        function_id,
+        fetch_id,
+        event: FetchEvent::Started { uri: uri_for_log },
+    })).is_err() {
+        warn!("failed to send fetch started event to management thread.");
+    }
 
     *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
     debug!("fx_fetch_handler - exit");

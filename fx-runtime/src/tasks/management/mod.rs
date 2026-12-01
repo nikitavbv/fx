@@ -28,6 +28,7 @@ pub(crate) enum ManagementMessage {
     WorkerMetrics(MetricsFlushMessage),
     FunctionInvoked(FunctionInvokedMessage),
     RequestEvent(RequestEventMessage),
+    FetchEvent(FetchEventMessage),
 }
 
 pub(crate) struct DeployFunctionMessage {
@@ -70,6 +71,17 @@ pub(crate) struct RequestEventMessage {
 
 pub(crate) enum RequestEvent {
     Started,
+    Finished,
+}
+
+pub(crate) struct FetchEventMessage {
+    pub(crate) function_id: FunctionId,
+    pub(crate) fetch_id: u64,
+    pub(crate) event: FetchEvent,
+}
+
+pub(crate) enum FetchEvent {
+    Started { uri: Option<String> },
     Finished,
 }
 
@@ -169,6 +181,12 @@ pub(crate) fn run_management_task(
                                     match msg.event {
                                         RequestEvent::Started => runtime_state.request_started(msg.request_id, msg.function_id),
                                         RequestEvent::Finished => runtime_state.request_finished(&msg.request_id),
+                                    }
+                                },
+                                ManagementMessage::FetchEvent(msg) => {
+                                    match msg.event {
+                                        FetchEvent::Started { uri } => runtime_state.fetch_started(msg.fetch_id, msg.function_id, uri),
+                                        FetchEvent::Finished => runtime_state.fetch_finished(msg.fetch_id),
                                     }
                                 },
                             }

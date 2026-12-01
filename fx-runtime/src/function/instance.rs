@@ -14,7 +14,7 @@ use {
             logs::LogMessageEvent,
             metrics::FunctionMetricsState,
         },
-        tasks::{sql::SqlController, worker::LocalWorkerController, kv::KvMessage, blob::BlobMessage},
+        tasks::{sql::SqlController, worker::LocalWorkerController, kv::KvMessage, blob::BlobMessage, management::ManagementMessage},
         definitions::bindings::{SqlBindingConfig, BlobBindingConfig, FunctionBindingConfig, KvBindingConfig},
         resources::{
             FunctionResourceId,
@@ -583,6 +583,7 @@ pub(crate) struct RuntimeServices {
     pub(crate) sql: SqlController,
     pub(crate) kv: flume::Sender<KvMessage>,
     pub(crate) blob: flume::Sender<BlobMessage>,
+    pub(crate) management: flume::Sender<ManagementMessage>,
 }
 
 impl RuntimeServices {
@@ -592,6 +593,7 @@ impl RuntimeServices {
         sql: SqlController,
         kv: flume::Sender<KvMessage>,
         blob: flume::Sender<BlobMessage>,
+        management: flume::Sender<ManagementMessage>,
     ) -> Self {
         Self {
             local_worker,
@@ -599,6 +601,7 @@ impl RuntimeServices {
             sql,
             kv,
             blob,
+            management,
         }
     }
 }

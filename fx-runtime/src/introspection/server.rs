@@ -29,6 +29,7 @@ pub(crate) async fn run_introspection_server(metrics: Arc<MetricsRegistry>, work
         .route("/introspection", get(introspection))
         .route("/functions/{function_id}", get(function_page))
         .route("/fragments/functions/{function_id}/requests", get(function_requests_rows))
+        .route("/fragments/functions/{function_id}/network", get(function_network_rows))
         .layer(Extension(metrics))
         .layer(Extension(IntrospectionWorkersController { controller: Arc::new(workers_controller) }))
         .layer(Extension(runtime_state));
@@ -299,10 +300,7 @@ async fn function_requests_rows(
     })
 }
 
-async fn function_page(
-    Extension(runtime_state): Extension<SendWrapper<RuntimeState>>,
-    extract::Path(argument): extract::Path<FunctionIdPathArgument>,
-) -> Response {
+async fn function_page(extract::Path(argument): extract::Path<FunctionIdPathArgument>) -> Response {
     let function_id = argument.function_id;
 
     render_component(view! {
@@ -339,10 +337,71 @@ async fn function_page(
               </table>
             </section>
 
+            <section>
+              <h2>Outgoing</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th>url</th>
+                    <th class="number">age</th>
+                  </tr>
+                </thead>
+                <tbody hx-get={format!("/fragments/functions/{function_id}/network")} hx-trigger="every 1s" hx-target="this" hx-swap="outerHTML">
+                  <tr>
+                    <td colspan="2" class="empty-state">"loading…"</td>
+                  </tr>
+                </tbody>
+              </table>
+            </section>
+
             <footer>fx runtime</footer>
           </div>
         </body>
         </html>
+    })
+}
+
+async fn function_network_rows(
+    Extension(runtime_state): Extension<SendWrapper<RuntimeState>>,
+    extract::Path(argument): extract::Path<FunctionIdPathArgument>,
+) -> Response {
+    let function_id = argument.function_id;
+    let now = Utc::now();
+
+    let mut fetches = runtime_state.outgoing_fetches().into_iter()
+        .filter(|fetch| fetch.function_id.as_str() == function_id)
+        .collect::<Vec<_>>();
+
+    fetches.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+
+    let rows: Vec<leptos::prelude::AnyView> = fetches.into_iter()
+        .map(|fetch| {
+            let age = format_age(now - fetch.started_at);
+            let uri = fetch.uri.unwrap_or_else(|| "invalid request uri".to_owned());
+
+            view! {
+                <tr>
+                    <td class="mono">{uri}</td>
+                    <td class="number">{age}</td>
+                </tr>
+            }.into_any()
+        })
+        .collect();
+
+    let rows: Vec<leptos::prelude::AnyView> = if rows.is_empty() {
+        vec![view! {
+            <tr>
+                <td colspan="2" class="empty-state">"no outgoing requests"</td>
+            </tr>
+        }.into_any()]
+    } else {
+        rows
+    };
+
+    render_component(view! {
+        <tbody hx-get={format!("/fragments/functions/{function_id}/network")} hx-trigger="every 1s" hx-target="this" hx-swap="outerHTML">
+            {rows}
+        </tbody>
     })
 }
 
