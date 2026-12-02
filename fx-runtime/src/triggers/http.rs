@@ -96,15 +96,24 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
                 .map(|v| v.to_owned())
                 .unwrap_or_else(|| ulid::Ulid::new().to_string());
 
-            let _ = management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
+            if management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
                 request_id: request_id.clone(),
                 function_id: target_function.clone(),
                 event: RequestEvent::Started,
-            }));
+            })).is_err() {
+                warn!("failed to send request started event to management thread.");
+            }
 
             if header.uri.path().starts_with(HTTP_PATH_NAMESPACE_INTERNAL) {
                 let mut response = Response::new(HttpBody::for_bytes(Bytes::from("not found.\n".as_bytes())));
                 *response.status_mut() = StatusCode::NOT_FOUND;
+
+                let response = response.map(|body| body.tracked(
+                    management_tx.clone(),
+                    request_id.clone(),
+                    target_function.clone(),
+                ));
+
                 return Ok(response);
             }
 
@@ -163,11 +172,11 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
                 response.headers_mut().insert(HEADER_REQUEST_ID, request_id);
             }
 
-            let _ = management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
-                request_id: request_id.clone(),
-                function_id: target_function,
-                event: RequestEvent::Finished,
-            }));
+            let response = response.map(|body| body.tracked(
+                management_tx.clone(),
+                request_id.clone(),
+                target_function,
+            ));
 
             let invoked_event = FunctionInvokedMessage {
                 request_id,
@@ -231,18 +240,60 @@ fn format_pending_fetches(deployment: &FunctionDeployment) -> String {
     }
 }
 
-pub(crate) struct HttpBody(pub(crate) HttpBodyInner);
+pub(crate) struct HttpBody {
+    pub(crate) inner: HttpBodyInner,
+    tracker: Option<RequestTracker>,
+}
+
+pub(crate) struct RequestTracker {
+    management_tx: flume::Sender<ManagementMessage>,
+    request_id: String,
+    function_id: FunctionId,
+    finished: bool,
+}
+
+impl RequestTracker {
+    fn finish(&mut self) {
+        if !self.finished {
+            self.finished = true;
+            if self.management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
+                request_id: self.request_id.clone(),
+                function_id: self.function_id.clone(),
+                event: RequestEvent::Finished,
+            })).is_err() {
+                warn!("failed to send request finished event to management thread.");
+            }
+        }
+    }
+}
+
+impl Drop for RequestTracker {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
 impl HttpBody {
     pub fn for_bytes(bytes: Bytes) -> Self {
         Self::for_stream(futures::stream::once(async { Ok(bytes) }).boxed())
     }
 
+    pub fn tracked(mut self, management_tx: flume::Sender<ManagementMessage>, request_id: String, function_id: FunctionId) -> Self {
+        self.tracker = Some(RequestTracker { management_tx, request_id, function_id, finished: false });
+        self
+    }
+
     pub fn for_function_stream(instance: Rc<FunctionInstance>, resource: FunctionStreamResourceId) -> Self {
-        Self(HttpBodyInner::FunctionStream(SendWrapper::new(FunctionStreamReader::new(instance, resource))))
+        Self {
+            inner: HttpBodyInner::FunctionStream(SendWrapper::new(FunctionStreamReader::new(instance, resource))),
+            tracker: None,
+        }
     }
 
     pub fn for_stream(stream: BoxStream<'static, Result<Bytes, HttpStreamError>>) -> Self {
-        Self(HttpBodyInner::Stream(stream))
+        Self {
+            inner: HttpBodyInner::Stream(stream),
+            tracker: None,
+        }
     }
 }
 
@@ -254,7 +305,7 @@ impl hyper::body::Body for HttpBody {
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-        match &mut self.0 {
+        let result = match &mut self.inner {
             HttpBodyInner::FunctionStream(resource) =>
                 resource.poll_frame(cx)
                     .map(|v| v.map(|v| v.map(|v| hyper::body::Frame::data(Bytes::from_owner(v))))
@@ -267,7 +318,13 @@ impl hyper::body::Body for HttpBody {
                         .map(hyper::body::Frame::data)
                         .map_err(std::io::Error::other)
                 )),
+        };
+
+        if let (Poll::Ready(None), Some(tracker)) = (&result, self.tracker.as_mut()) {
+            tracker.finish();
         }
+
+        result
     }
 }
 

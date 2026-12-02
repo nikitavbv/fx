@@ -18,6 +18,15 @@ pub struct RuntimeState {
     cron_last_runs: Rc<RefCell<HashMap<CronTaskKey, DateTime<Utc>>>>,
     cron_running: Rc<RefCell<HashSet<(FunctionId, String)>>>,
     in_flight_requests: Rc<RefCell<Vec<InFlightRequest>>>,
+    outgoing_fetches: Rc<RefCell<Vec<OutgoingFetch>>>,
+}
+
+#[derive(Clone)]
+pub struct OutgoingFetch {
+    pub fetch_id: u64,
+    pub function_id: FunctionId,
+    pub uri: Option<String>,
+    pub started_at: DateTime<Utc>,
 }
 
 #[derive(Clone)]
@@ -35,6 +44,7 @@ impl RuntimeState {
             cron_last_runs: Rc::new(RefCell::new(HashMap::new())),
             cron_running: Rc::new(RefCell::new(HashSet::new())),
             in_flight_requests: Rc::new(RefCell::new(Vec::new())),
+            outgoing_fetches: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -96,6 +106,24 @@ impl RuntimeState {
 
     pub fn in_flight_requests(&self) -> Vec<InFlightRequest> {
         self.in_flight_requests.borrow().clone()
+    }
+
+    pub fn fetch_started(&self, fetch_id: u64, function_id: FunctionId, uri: Option<String>) {
+        let mut fetches = self.outgoing_fetches.borrow_mut();
+        fetches.push(OutgoingFetch {
+            fetch_id,
+            function_id,
+            uri,
+            started_at: Utc::now(),
+        });
+    }
+
+    pub fn fetch_finished(&self, fetch_id: u64) {
+        self.outgoing_fetches.borrow_mut().retain(|fetch| fetch.fetch_id != fetch_id);
+    }
+
+    pub fn outgoing_fetches(&self) -> Vec<OutgoingFetch> {
+        self.outgoing_fetches.borrow().clone()
     }
 }
 

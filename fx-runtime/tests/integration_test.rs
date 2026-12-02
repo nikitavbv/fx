@@ -1233,6 +1233,53 @@ async fn introspection_lists_in_flight_requests() {
 }
 
 #[tokio::test]
+async fn introspection_keeps_streaming_requests_while_the_body_is_sent() {
+    let client = init_fx_server().await;
+    let request_id = "introspection_keeps_streaming_requests_while_the_body_is_sent";
+
+    let response = client.get("/test/stream/sse").header("x-request-id", request_id).send().await.unwrap();
+    assert!(response.status().is_success());
+
+    let body = client.introspection_get("/fragments/functions/test-app/requests").send().await.unwrap().text().await.unwrap();
+    assert!(body.contains(request_id), "expected the streaming request to still be listed while its body is being sent: {body}");
+
+    let body = response.text().await.unwrap();
+    assert!(!body.is_empty());
+
+    sleep(Duration::from_millis(100)).await;
+
+    let body = client.introspection_get("/fragments/functions/test-app/requests").send().await.unwrap().text().await.unwrap();
+    assert!(!body.contains(request_id), "expected the request to be removed once its body was sent: {body}");
+}
+
+#[tokio::test]
+async fn introspection_lists_outgoing_requests() {
+    let client = init_fx_server().await;
+    let url = "fxruntime.com/test/delay/3";
+
+    let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+    assert!(!body.contains(url), "expected the outgoing request to not be listed before it is issued: {body}");
+
+    let slow = tokio::spawn({
+        let request = client.get("/test/fetch/delay/3").send();
+        async move { request.await.unwrap().text().await.unwrap() }
+    });
+
+    sleep(Duration::from_millis(300)).await;
+
+    let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+    assert!(body.contains(url), "expected the running outgoing request to be listed: {body}");
+
+    let body = slow.await.unwrap();
+    assert!(!body.is_empty());
+
+    sleep(Duration::from_millis(100)).await;
+
+    let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+    assert!(!body.contains(url), "expected the finished outgoing request to be removed: {body}");
+}
+
+#[tokio::test]
 async fn sql_migrations_should_not_hang_under_concurrent_load() {
     let client = init_fx_server().await;
 

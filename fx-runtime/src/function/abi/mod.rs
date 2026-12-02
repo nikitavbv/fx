@@ -444,7 +444,7 @@ pub(super) fn fx_http_body_poll_frame(mut caller: wasmtime::Caller<'_, FunctionI
 
     let result = match caller.data_mut().resource_set.http_bodies.get_mut(resource_id.into()) {
         Some(http_body) => {
-            let result = match http_body.0 {
+            let result = match http_body.inner {
                 HttpBodyInner::Stream(ref mut stream) => stream.poll_next_unpin(&mut cx),
                 HttpBodyInner::FunctionStream(ref mut v) => v.poll_next_unpin(&mut cx)
                     .map(|v| v.map(|v| v.map_err(|_| HttpStreamError::FunctionRequestBodyStreamError))),
