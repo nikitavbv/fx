@@ -96,7 +96,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/fetch/with-header", get(test_fetch_with_header))
             .route("/test/fetch/body-read-all", get(test_fetch_body_read_all))
             .route("/test/fetch/timeout", get(test_fetch_timeout))
-            .route("/test/fetch/stream", get(test_fetch_stream))
+            .route("/test/fetch/stream/{seconds}", get(test_fetch_stream))
             .route("/test/fetch/delay/{seconds}", get(test_fetch_delay))
             .route("/test/fetch/body-unread", get(test_fetch_body_unread))
             .route("/test/log", get(test_log))
@@ -513,8 +513,8 @@ async fn test_fetch_delay(axum::extract::Path(seconds): axum::extract::Path<u64>
         .await.unwrap().into_body().into_response()
 }
 
-async fn test_fetch_stream() -> impl IntoResponse {
-    fetch(HttpRequest::get("https://fxruntime.com/test/stream/10").unwrap())
+async fn test_fetch_stream(axum::extract::Path(seconds): axum::extract::Path<u64>) -> impl IntoResponse {
+    fetch(HttpRequest::get(format!("https://fxruntime.com/test/stream/{}", seconds.min(10))).unwrap())
         .await
         .unwrap()
         .into_body()
