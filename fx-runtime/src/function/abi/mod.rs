@@ -15,7 +15,10 @@ use {
     futures::{FutureExt, StreamExt, TryStreamExt},
     rand::TryRngCore,
     send_wrapper::SendWrapper,
-    crate::tasks::management::{ManagementMessage, FetchEventMessage, FetchEvent},
+    crate::{
+        effects::fetch::{FetchBodyStream, fetch_finished},
+        tasks::management::{ManagementMessage, FetchEventMessage, FetchEvent},
+    },
     fx_types::abi::{
         ResourceMoveFromHostResult,
         UnitFuturePollResult,
@@ -316,16 +319,6 @@ pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, Funct
         match future.future.poll_unpin(&mut cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(result) => {
-                let management = function_state.runtime_services.management.clone();
-                let function_id = function_state.function_id.clone();
-                if management.send(ManagementMessage::FetchEvent(FetchEventMessage {
-                    function_id,
-                    fetch_id: resource_id,
-                    event: FetchEvent::Finished,
-                })).is_err() {
-                    warn!("failed to send fetch finished event to management thread.");
-                }
-
                 std::mem::drop(match resource_table.remove(resource_id.into()) {
                     Some(v) => v,
                     None => {
@@ -710,6 +703,9 @@ pub(super) fn fx_fetch_handler(
     };
 
     let progress = Rc::new(RefCell::new(FetchProgress::Init));
+
+    let fetch_request_id = ulid::Ulid::new().to_string();
+
     let result = match request_host {
         Err(err) => std::future::ready(Err(err)).boxed_local(),
         Ok(request_host) => {
@@ -760,6 +756,10 @@ pub(super) fn fx_fetch_handler(
                     });
 
                 let client = caller.data().http_client.clone();
+                let management = caller.data().runtime_services.management.clone();
+                let function_id = caller.data().function_id.clone();
+                let fetch_request_id = fetch_request_id.clone();
+
                 async move {
                     let external_request_started_at = Instant::now();
 
@@ -767,7 +767,12 @@ pub(super) fn fx_fetch_handler(
                         Ok(result) => {
                             let http_response: ::http::Response<reqwest::Body> = result.into();
                             let (parts, body) = http_response.into_parts();
-                            let body = HttpBody::for_stream(body.into_data_stream().map_err(HttpStreamError::FetchResponseStreamError).boxed());
+                            let body = HttpBody::for_stream(FetchBodyStream::new(
+                                body.into_data_stream().map_err(HttpStreamError::FetchResponseStreamError).boxed(),
+                                management,
+                                function_id,
+                                fetch_request_id.clone(),
+                            ).boxed());
                             Ok(::http::Response::from_parts(parts, body))
                         }
                         Err(err) => {
@@ -783,6 +788,8 @@ pub(super) fn fx_fetch_handler(
                             } else {
                                 FetchResultError::ConnectionFailed
                             };
+
+                            fetch_finished(&management, &function_id, &fetch_request_id);
                             Err(error)
                         }
                     }
@@ -799,13 +806,12 @@ pub(super) fn fx_fetch_handler(
         progress: SendWrapper::new(progress),
     });
 
-    let fetch_id: u64 = (&result).into();
     let management = caller.data().runtime_services.management.clone();
     let function_id = caller.data().function_id.clone();
 
     if management.send(ManagementMessage::FetchEvent(FetchEventMessage {
         function_id,
-        fetch_id,
+        fetch_request_id: fetch_request_id.clone(),
         event: FetchEvent::Started { uri: uri_for_log },
     })).is_err() {
         warn!("failed to send fetch started event to management thread.");
@@ -816,6 +822,7 @@ pub(super) fn fx_fetch_handler(
 
     result.into()
 }
+
 
 pub(super) fn fx_metrics_counter_register_handler(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, req_ptr: u64, req_len: u64, result_addr: u64) -> u64 {
     let memory = match function_memory::FunctionMemory::from_caller(&mut caller) {
