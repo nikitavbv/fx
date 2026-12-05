@@ -188,7 +188,7 @@ async fn test_sql_migrate() -> String {
 async fn test_sql_slow() -> &'static str {
     let database = fx::sql("app");
 
-    database.exec(SqlQuery::new("with recursive cnt(x) AS (select 1 union all select x + 1 from cnt where x < 500000) select count(*) from cnt")).await.unwrap();
+    database.exec(SqlQuery::new("with recursive cnt(x) AS (select 1 union all select x + 1 from cnt where x < 5000000) select count(*) from cnt")).await.unwrap();
 
     "ok.\n"
 }

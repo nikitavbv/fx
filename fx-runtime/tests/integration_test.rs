@@ -1257,22 +1257,22 @@ async fn introspection_reports_internal_sql_requests() {
     let client = init_fx_server().await;
 
     let write = tokio::spawn({
-        let request = client.get("/test/sql/slow").send();
+        let request = client.get("/test/sql/slow").header("Host", "sql-introspection.fx.local").send();
         async move { request.await.unwrap().text().await.unwrap() }
     });
 
-    sleep(Duration::from_millis(50)).await;
+    sleep(Duration::from_millis(200)).await;
 
-    let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+    let body = client.introspection_get("/fragments/functions/test-app-sql-introspection/network").send().await.unwrap().text().await.unwrap();
     assert!(body.contains("sql.fx.internal"), "expected the running sql request to be listed as outgoing: {body}");
 
     let body = write.await.unwrap();
     assert!(body.contains("ok"), "expected the sql request to succeed: {body}");
 
-    sleep(Duration::from_millis(100)).await;
+    sleep(Duration::from_millis(200)).await;
 
-    let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
-    assert!(!body.contains("sql.fx.internal"), "expected the finished sql request to be removed: {body}");
+    let body = client.introspection_get("/fragments/functions/test-app-sql-introspection/network").send().await.unwrap().text().await.unwrap();
+    assert!(!body.contains("sql.fx.internal"), "expected the finished sql request to be removed from outgoing: {body}");
 }
 
 #[tokio::test]
@@ -1455,6 +1455,14 @@ async fn init_fx_server() -> TestClient {
                             .with_trigger_http(Some("custom-logger.fx.local".to_owned()))
                             .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
                             .with_logger(LoggerConfig::Custom(Arc::new(BoxLogger::new(LOGGER.clone()))))
+                    ).await;
+
+                    server.deploy_function(
+                        FunctionId::new("test-app-sql-introspection"),
+                        FunctionConfig::new("/tmp/fx/functions/test-app-sql-introspection.fx.yaml".into())
+                            .with_trigger_http(Some("sql-introspection.fx.local".to_owned()))
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+                            .with_binding_sql("app".to_owned(), "slow-sql".to_owned())
                     ).await;
 
                     server.deploy_function(
