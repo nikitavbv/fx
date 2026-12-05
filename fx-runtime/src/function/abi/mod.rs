@@ -448,6 +448,7 @@ pub(super) fn fx_http_body_poll_frame(mut caller: wasmtime::Caller<'_, FunctionI
         None => None,
     };
 
+
     let memory = match function_memory::FunctionMemory::from_caller(&mut caller) {
         Ok(v) => v,
         Err(_) => return AbiOperationResultCode::FailedToAccessMemory as u64,
@@ -497,7 +498,8 @@ pub(super) fn fx_http_frame_serialize(mut caller: wasmtime::Caller<'_, FunctionI
     match http_frame {
         Some(Err(HttpStreamError::FetchResponseStreamError(_))) // failed to read response stream from http call to external host
         | Some(Err(HttpStreamError::RequestBodyStreamError)) // failed to read http stream that request body for http trigger of this function
-        | Some(Err(HttpStreamError::FunctionRequestBodyStreamError)) => serialized_frame.set_response_stream_read_error(()), // failed to read response stream because failed to read it from function that generated it
+        | Some(Err(HttpStreamError::FunctionRequestBodyStreamError))
+        | Some(Err(HttpStreamError::ResponseBodyStreamError)) => serialized_frame.set_response_stream_read_error(()), // failed to read response stream because failed to read it from function that generated it
         Some(Ok(bytes)) => serialized_frame.set_bytes(bytes.as_ref()),
         None => serialized_frame.set_stream_end(()),
     }
@@ -703,7 +705,6 @@ pub(super) fn fx_fetch_handler(
     };
 
     let progress = Rc::new(RefCell::new(FetchProgress::Init));
-
     let fetch_request_id = ulid::Ulid::new().to_string();
 
     let result = match request_host {
@@ -756,9 +757,6 @@ pub(super) fn fx_fetch_handler(
                     });
 
                 let client = caller.data().http_client.clone();
-                let management = caller.data().runtime_services.management.clone();
-                let function_id = caller.data().function_id.clone();
-                let fetch_request_id = fetch_request_id.clone();
 
                 async move {
                     let external_request_started_at = Instant::now();
@@ -767,13 +765,10 @@ pub(super) fn fx_fetch_handler(
                         Ok(result) => {
                             let http_response: ::http::Response<reqwest::Body> = result.into();
                             let (parts, body) = http_response.into_parts();
-                            let body = HttpBody::for_stream(FetchBodyStream::new(
-                                body.into_data_stream().map_err(HttpStreamError::FetchResponseStreamError).boxed(),
-                                management,
-                                function_id,
-                                fetch_request_id.clone(),
-                            ).boxed());
-                            Ok(::http::Response::from_parts(parts, body))
+
+                            Ok(::http::Response::from_parts(parts, HttpBody::for_stream(
+                                body.into_data_stream().map_err(HttpStreamError::FetchResponseStreamError).boxed()
+                            )))
                         }
                         Err(err) => {
                             warn!(
@@ -789,7 +784,6 @@ pub(super) fn fx_fetch_handler(
                                 FetchResultError::ConnectionFailed
                             };
 
-                            fetch_finished(&management, &function_id, &fetch_request_id);
                             Err(error)
                         }
                     }
@@ -797,7 +791,38 @@ pub(super) fn fx_fetch_handler(
             }
         }
     };
-    let uri_for_log = request_uri_for_log.as_ref().ok().map(|uri| uri.to_string());
+    let uri = request_uri_for_log.as_ref().ok().map(|uri| uri.to_string());
+
+    let management = caller.data().runtime_services.management.clone();
+    let function_id = caller.data().function_id.clone();
+
+    if management.send(ManagementMessage::FetchEvent(FetchEventMessage {
+        function_id: function_id.clone(),
+        fetch_request_id: fetch_request_id.clone(),
+        event: FetchEvent::Started { uri },
+    })).is_err() {
+        warn!("failed to send fetch started event to management thread.");
+    }
+
+    let result = {
+        let management = management.clone();
+        let function_id = function_id.clone();
+        let fetch_request_id = fetch_request_id.clone();
+
+        async move {
+            match result.await {
+                Ok(response) => Ok(response.map(|body| {
+                    let stream = body.into_data_stream().map_err(|_| HttpStreamError::ResponseBodyStreamError).boxed();
+
+                    HttpBody::for_stream(FetchBodyStream::new(stream, management, function_id, fetch_request_id).boxed())
+                })),
+                Err(err) => {
+                    fetch_finished(&management, &function_id, &fetch_request_id);
+                    Err(err)
+                }
+            }
+        }.boxed_local()
+    };
 
     let result = caller.data_mut().resource_set.fetch_result_futures.insert(FetchResultFuture {
         future: SendWrapper::new(result),
@@ -805,17 +830,6 @@ pub(super) fn fx_fetch_handler(
         started_at: Instant::now(),
         progress: SendWrapper::new(progress),
     });
-
-    let management = caller.data().runtime_services.management.clone();
-    let function_id = caller.data().function_id.clone();
-
-    if management.send(ManagementMessage::FetchEvent(FetchEventMessage {
-        function_id,
-        fetch_request_id: fetch_request_id.clone(),
-        event: FetchEvent::Started { uri: uri_for_log },
-    })).is_err() {
-        warn!("failed to send fetch started event to management thread.");
-    }
 
     *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
     debug!("fx_fetch_handler - exit");

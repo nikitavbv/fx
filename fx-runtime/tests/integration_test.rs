@@ -1253,6 +1253,29 @@ async fn introspection_keeps_streaming_requests_while_the_body_is_sent() {
 }
 
 #[tokio::test]
+async fn introspection_reports_internal_sql_requests() {
+    let client = init_fx_server().await;
+
+    let write = tokio::spawn({
+        let request = client.get("/test/sql/slow").send();
+        async move { request.await.unwrap().text().await.unwrap() }
+    });
+
+    sleep(Duration::from_millis(50)).await;
+
+    let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+    assert!(body.contains("sql.fx.internal"), "expected the running sql request to be listed as outgoing: {body}");
+
+    let body = write.await.unwrap();
+    assert!(body.contains("ok"), "expected the sql request to succeed: {body}");
+
+    sleep(Duration::from_millis(100)).await;
+
+    let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+    assert!(!body.contains("sql.fx.internal"), "expected the finished sql request to be removed: {body}");
+}
+
+#[tokio::test]
 async fn introspection_keeps_outgoing_requests_while_the_body_is_streamed() {
     let client = init_fx_server().await;
     let url = "fxruntime.com/test/stream/4";

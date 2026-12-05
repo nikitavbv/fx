@@ -1,7 +1,7 @@
 use {
     std::{cell::RefCell, rc::Rc, time::Instant},
-    futures::{future::LocalBoxFuture, stream::BoxStream, StreamExt},
     hyper::body::Bytes,
+    futures::{future::LocalBoxFuture, stream::BoxStream, Stream, StreamExt},
     send_wrapper::SendWrapper,
     thiserror::Error,
     tracing::warn,
@@ -122,6 +122,8 @@ pub enum HttpStreamError {
     RequestBodyStreamError,
     #[error("failed to read http request body stream owned by function")]
     FunctionRequestBodyStreamError,
+    #[error("failed to read response body stream")]
+    ResponseBodyStreamError,
 }
 
 pub(crate) fn fetch_finished(management: &flume::Sender<ManagementMessage>, function_id: &FunctionId, fetch_request_id: &str) {

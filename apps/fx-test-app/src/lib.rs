@@ -71,6 +71,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/http/pending-forever", get(test_pending_forever))
             .route("/test/sql/simple", get(test_sql_simple))
             .route("/test/sql/migrate", get(test_sql_migrate))
+            .route("/test/sql/slow", get(test_sql_slow))
             .route("/test/sql/contention/setup", get(test_sql_contention_setup))
             .route("/test/sql/contention/expensive-write", get(test_sql_contention_expensive_write))
             .route("/test/sql/contention/read", get(test_sql_contention_read))
@@ -182,6 +183,14 @@ async fn test_sql_migrate() -> String {
 
     let res: u64 = database.exec(SqlQuery::new("select v from test_sql_table_migrations")).await.unwrap().into_rows().first().unwrap().columns.first().unwrap().try_into().unwrap();
     res.to_string()
+}
+
+async fn test_sql_slow() -> &'static str {
+    let database = fx::sql("app");
+
+    database.exec(SqlQuery::new("with recursive cnt(x) AS (select 1 union all select x + 1 from cnt where x < 500000) select count(*) from cnt")).await.unwrap();
+
+    "ok.\n"
 }
 
 async fn test_sql_contention_setup() -> &'static str {
