@@ -534,7 +534,7 @@ async fn fetch_stream() {
     let client = init_fx_server().await;
 
     let started_at = Instant::now();
-    let response = client.get("/test/fetch/stream").send().await.unwrap();
+    let response = client.get("/test/fetch/stream/10").send().await.unwrap();
     assert!(response.status().is_success(), "streaming request failed: {}", response.status());
 
     let mut pending = String::new();
@@ -1250,6 +1250,28 @@ async fn introspection_keeps_streaming_requests_while_the_body_is_sent() {
 
     let body = client.introspection_get("/fragments/functions/test-app/requests").send().await.unwrap().text().await.unwrap();
     assert!(!body.contains(request_id), "expected the request to be removed once its body was sent: {body}");
+}
+
+#[tokio::test]
+async fn introspection_keeps_outgoing_requests_while_the_body_is_streamed() {
+    let client = init_fx_server().await;
+    let url = "fxruntime.com/test/stream/4";
+
+    let response = client.get("/test/fetch/stream/4").send().await.unwrap();
+    assert!(response.status().is_success());
+
+    sleep(Duration::from_millis(300)).await;
+
+    let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+    assert!(body.contains(url), "expected the outgoing request to still be listed while its body is being streamed: {body}");
+
+    let body = response.text().await.unwrap();
+    assert!(!body.is_empty(), "expected the streamed response to produce data");
+
+    sleep(Duration::from_millis(100)).await;
+
+    let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+    assert!(!body.contains(url), "expected the outgoing request to be removed once its body was streamed: {body}");
 }
 
 #[tokio::test]

@@ -76,7 +76,7 @@ pub(crate) enum RequestEvent {
 
 pub(crate) struct FetchEventMessage {
     pub(crate) function_id: FunctionId,
-    pub(crate) fetch_id: u64,
+    pub(crate) fetch_request_id: String,
     pub(crate) event: FetchEvent,
 }
 
@@ -185,8 +185,8 @@ pub(crate) fn run_management_task(
                                 },
                                 ManagementMessage::FetchEvent(msg) => {
                                     match msg.event {
-                                        FetchEvent::Started { uri } => runtime_state.fetch_started(msg.fetch_id, msg.function_id, uri),
-                                        FetchEvent::Finished => runtime_state.fetch_finished(msg.fetch_id),
+                                        FetchEvent::Started { uri } => runtime_state.fetch_started(msg.fetch_request_id, msg.function_id, uri),
+                                        FetchEvent::Finished => runtime_state.fetch_finished(&msg.fetch_request_id),
                                     }
                                 },
                             }

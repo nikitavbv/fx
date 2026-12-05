@@ -1,11 +1,17 @@
 use {
     std::{cell::RefCell, rc::Rc, time::Instant},
-    futures::future::LocalBoxFuture,
+    futures::{future::LocalBoxFuture, stream::BoxStream, StreamExt},
+    hyper::body::Bytes,
     send_wrapper::SendWrapper,
     thiserror::Error,
+    tracing::warn,
     crate::{
+        function::FunctionId,
         resources::resource::HttpBodyResourceKey,
-        tasks::worker::FunctionInvokeError,
+        tasks::{
+            worker::FunctionInvokeError,
+            management::{ManagementMessage, FetchEventMessage, FetchEvent},
+        },
         triggers::http::HttpBody,
     },
 };
@@ -116,4 +122,54 @@ pub enum HttpStreamError {
     RequestBodyStreamError,
     #[error("failed to read http request body stream owned by function")]
     FunctionRequestBodyStreamError,
+}
+
+pub(crate) fn fetch_finished(management: &flume::Sender<ManagementMessage>, function_id: &FunctionId, fetch_request_id: &str) {
+    if management.send(ManagementMessage::FetchEvent(FetchEventMessage {
+        function_id: function_id.clone(),
+        fetch_request_id: fetch_request_id.to_owned(),
+        event: FetchEvent::Finished,
+    })).is_err() {
+        warn!("failed to send fetch finished event to management thread.");
+    }
+}
+
+pub(crate) struct FetchBodyStream {
+    inner: BoxStream<'static, Result<Bytes, HttpStreamError>>,
+    management_tx: flume::Sender<ManagementMessage>,
+    function_id: FunctionId,
+    fetch_request_id: String,
+    finished: bool,
+}
+
+impl FetchBodyStream {
+    pub(crate) fn new(inner: BoxStream<'static, Result<Bytes, HttpStreamError>>, management_tx: flume::Sender<ManagementMessage>, function_id: FunctionId, fetch_request_id: String) -> Self {
+        Self { inner, management_tx, function_id, fetch_request_id, finished: false }
+    }
+
+    fn finish(&mut self) {
+        if !self.finished {
+            self.finished = true;
+            fetch_finished(&self.management_tx, &self.function_id, &self.fetch_request_id);
+        }
+    }
+}
+
+impl Drop for FetchBodyStream {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl futures::Stream for FetchBodyStream {
+    type Item = Result<Bytes, HttpStreamError>;
+
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        let result = self.inner.poll_next_unpin(cx);
+        if let std::task::Poll::Ready(None) = &result {
+            self.finish();
+        }
+
+        result
+    }
 }

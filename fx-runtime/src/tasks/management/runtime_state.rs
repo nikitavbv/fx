@@ -23,7 +23,7 @@ pub struct RuntimeState {
 
 #[derive(Clone)]
 pub struct OutgoingFetch {
-    pub fetch_id: u64,
+    pub fetch_request_id: String,
     pub function_id: FunctionId,
     pub uri: Option<String>,
     pub started_at: DateTime<Utc>,
@@ -108,18 +108,18 @@ impl RuntimeState {
         self.in_flight_requests.borrow().clone()
     }
 
-    pub fn fetch_started(&self, fetch_id: u64, function_id: FunctionId, uri: Option<String>) {
+    pub fn fetch_started(&self, fetch_request_id: String, function_id: FunctionId, uri: Option<String>) {
         let mut fetches = self.outgoing_fetches.borrow_mut();
         fetches.push(OutgoingFetch {
-            fetch_id,
+            fetch_request_id,
             function_id,
             uri,
             started_at: Utc::now(),
         });
     }
 
-    pub fn fetch_finished(&self, fetch_id: u64) {
-        self.outgoing_fetches.borrow_mut().retain(|fetch| fetch.fetch_id != fetch_id);
+    pub fn fetch_finished(&self, fetch_request_id: &str) {
+        self.outgoing_fetches.borrow_mut().retain(|fetch| fetch.fetch_request_id != fetch_request_id);
     }
 
     pub fn outgoing_fetches(&self) -> Vec<OutgoingFetch> {
