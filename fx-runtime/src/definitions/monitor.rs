@@ -35,6 +35,7 @@ pub(crate) struct DefinitionsMonitor {
     compiler_tx: flume::Sender<CompilerMessage>,
     cron_tx: flume::Sender<CronMessage>,
     runtime_state: RuntimeState,
+    ready_tx: tokio::sync::watch::Sender<bool>,
 
     // DefinitionsMonitor requests FunctionDeployment creation and assigns IDs to them.
     deployment_id_counter: RefCell<u64>,
@@ -48,6 +49,7 @@ impl DefinitionsMonitor {
         compiler_tx: flume::Sender<CompilerMessage>,
         cron_tx: flume::Sender<CronMessage>,
         runtime_state: RuntimeState,
+        ready_tx: tokio::sync::watch::Sender<bool>,
     ) -> Self {
         Self {
             functions_directory: config.config_path.as_ref().unwrap().parent().unwrap()
@@ -56,6 +58,7 @@ impl DefinitionsMonitor {
             compiler_tx,
             cron_tx,
             runtime_state,
+            ready_tx,
             deployment_id_counter: RefCell::new(0),
             deployed_state: RefCell::new(HashMap::new()),
         }
@@ -66,6 +69,10 @@ impl DefinitionsMonitor {
 
         let root = self.functions_directory.clone();
         self.reconcile_definitions().await;
+
+        if self.ready_tx.send(true).is_err() {
+            error!("failed to signal runtime readiness");
+        }
 
         info!("listening for definition changes");
         let (dirty_tx, mut dirty_rx) = tokio::sync::watch::channel(());
@@ -140,6 +147,10 @@ impl DefinitionsMonitor {
                 },
                 Err(ApplyConfigError::CronTaskShutdown) => {
                     info!("shutting down definitions monitor because cron task shutdown.");
+                    return;
+                },
+                Err(ApplyConfigError::WorkerShutdown) => {
+                    info!("shutting down definitions monitor because a worker shut down.");
                     return;
                 },
                 Err(ApplyConfigError::CompilerError) => {
@@ -301,7 +312,12 @@ impl DefinitionsMonitor {
             ))
             .collect::<HashMap<_, _>>();
 
+        let mut on_ready_rxs = Vec::new();
+
         for worker in self.workers_tx.iter() {
+            let (on_ready, on_ready_rx) = oneshot::channel();
+            on_ready_rxs.push(on_ready_rx);
+
             worker.send_async(WorkerMessage::FunctionDeploy(Box::new(FunctionDeployMessage {
                 function_id: function_id.clone(),
                 deployment_id: deployment_id.clone(),
@@ -315,7 +331,14 @@ impl DefinitionsMonitor {
                 bindings_blob: bindings_blob.clone(),
                 bindings_kv: bindings_kv.clone(),
                 bindings_functions: bindings_functions.clone(),
+                on_ready,
             }))).await.unwrap();
+        }
+
+        for on_ready_rx in on_ready_rxs {
+            if on_ready_rx.await.is_err() {
+                return Err(ApplyConfigError::WorkerShutdown);
+            }
         }
 
         let cron_triggers = config.triggers.iter()
@@ -370,6 +393,8 @@ enum FunctionIdDetectionError {
 pub(crate) enum ApplyConfigError {
     #[error("failed to apply config. Cannot apply updated cron config because cron task shutdown")]
     CronTaskShutdown,
+    #[error("failed to apply config because a worker is shut down")]
+    WorkerShutdown,
     #[error("failed to apply config because failed to compile module")]
     CompilerError,
     #[error("function code not found")]

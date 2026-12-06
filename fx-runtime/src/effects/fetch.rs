@@ -1,7 +1,7 @@
 use {
     std::{cell::RefCell, rc::Rc, time::Instant},
     hyper::body::Bytes,
-    futures::{future::LocalBoxFuture, stream::BoxStream, Stream, StreamExt},
+    futures::{future::LocalBoxFuture, stream::BoxStream, StreamExt},
     send_wrapper::SendWrapper,
     thiserror::Error,
     tracing::warn,

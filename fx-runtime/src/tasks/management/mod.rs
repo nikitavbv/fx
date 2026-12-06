@@ -93,6 +93,7 @@ pub(crate) fn run_management_task(
     cron_tx: flume::Sender<CronMessage>,
     cron_event_rx: flume::Receiver<CronTaskEvent>,
     management_rx: flume::Receiver<ManagementMessage>,
+    ready_tx: tokio::sync::watch::Sender<bool>,
 ) {
     let tokio_runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -107,7 +108,7 @@ pub(crate) fn run_management_task(
     let local_set = tokio::task::LocalSet::new();
 
     let runtime_state = RuntimeState::new();
-    let definitions_monitor = DefinitionsMonitor::new(&config, workers_tx.clone(), compiler_tx, cron_tx.clone(), runtime_state.clone());
+    let definitions_monitor = DefinitionsMonitor::new(&config, workers_tx.clone(), compiler_tx, cron_tx.clone(), runtime_state.clone(), ready_tx);
     let metrics = Arc::new(MetricsRegistry::new());
 
     let (introspection_enabled, introspection_port) = config.introspection
@@ -147,6 +148,10 @@ pub(crate) fn run_management_task(
                                         Ok(()) => Ok(()),
                                         Err(ApplyConfigError::CronTaskShutdown) => {
                                             info!("stopping management task, because cron task is stopped");
+                                            break;
+                                        },
+                                        Err(ApplyConfigError::WorkerShutdown) => {
+                                            info!("stopping management task, because a worker is shut down");
                                             break;
                                         },
                                         Err(ApplyConfigError::CompilerError) => Err(DeployFunctionError::CompileError),

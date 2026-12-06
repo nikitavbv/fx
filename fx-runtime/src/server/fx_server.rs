@@ -80,6 +80,7 @@ mod start {
 
             let (compiler_tx, compiler_rx) = flume::unbounded::<CompilerMessage>();
             let (management_tx, management_rx) = flume::unbounded::<ManagementMessage>();
+            let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
             let (logger_tx, logger_rx) = flume::unbounded::<LogMessageEvent>();
             let (cron_tx, cron_rx) = flume::unbounded();
             let (cron_event_tx, cron_event_rx) = flume::unbounded::<CronTaskEvent>();
@@ -109,7 +110,7 @@ mod start {
                 std::thread::spawn(move || {
                     info!("started management thread");
 
-                    run_management_task(config, any_worker_tx, workers_tx, compiler_tx, cron_tx, cron_event_rx, management_rx);
+                    run_management_task(config, any_worker_tx, workers_tx, compiler_tx, cron_tx, cron_event_rx, management_rx, ready_tx);
                 })
             };
 
@@ -260,6 +261,7 @@ mod start {
                     blob_tx: blob_tx.clone(),
                     logger_tx: logger_tx.clone(),
                     management_tx: management_tx.clone(),
+                    ready: ready_rx.clone(),
                 })
                 .collect::<Vec<_>>();
 

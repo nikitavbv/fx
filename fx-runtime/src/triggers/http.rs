@@ -29,6 +29,7 @@ pub(crate) struct HttpHandler {
     http_default: Rc<RefCell<Option<FunctionId>>>,
     functions: Rc<RefCell<HashMap<FunctionId, FunctionDeploymentId>>>,
     function_deployments: Rc<RefCell<HashMap<FunctionDeploymentId, Rc<FunctionDeployment>>>>,
+    ready: tokio::sync::watch::Receiver<bool>,
 }
 
 impl HttpHandler {
@@ -38,6 +39,7 @@ impl HttpHandler {
         http_default: Rc<RefCell<Option<FunctionId>>>,
         functions: Rc<RefCell<HashMap<FunctionId, FunctionDeploymentId>>>,
         function_deployments: Rc<RefCell<HashMap<FunctionDeploymentId, Rc<FunctionDeployment>>>>,
+        ready: tokio::sync::watch::Receiver<bool>,
     ) -> Self {
         Self {
             management_tx,
@@ -45,6 +47,7 @@ impl HttpHandler {
             http_default,
             functions,
             function_deployments,
+            ready,
         }
     }
 }
@@ -60,7 +63,7 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
         let host_header = req.headers().get("Host");
         let host_str = match host_header {
             Some(header) => match header.to_str() {
-                Ok(v) => Some(v),
+                Ok(v) => Some(v.to_owned()),
                 Err(_) => {
                     return Box::pin(async move {
                         let mut response = Response::new(HttpBody::for_bytes(Bytes::from("invalid Host header\n".as_bytes())));
@@ -72,15 +75,26 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
             None => None,
         };
 
-        let target_function = host_str
-            .and_then(|v| self.http_hosts.borrow().get(&v.to_lowercase()).cloned())
-            .or_else(|| self.http_default.borrow().clone());
-        let target_function_deployment_id = target_function.clone().and_then(|function_id| self.functions.borrow().get(&function_id).cloned());
-        let target_function_deployment = target_function_deployment_id.and_then(|instance_id| self.function_deployments.borrow().get(&instance_id).cloned());
-
         let management_tx = self.management_tx.clone();
+        let http_hosts = self.http_hosts.clone();
+        let http_default = self.http_default.clone();
+        let functions = self.functions.clone();
+        let function_deployments = self.function_deployments.clone();
+        let mut ready = self.ready.clone();
 
         Box::pin(async move {
+            while !*ready.borrow() {
+                if ready.changed().await.is_err() {
+                    break;
+                }
+            }
+
+            let target_function = host_str
+                .and_then(|v| http_hosts.borrow().get(&v.to_lowercase()).cloned())
+                .or_else(|| http_default.borrow().clone());
+            let target_function_deployment_id = target_function.clone().and_then(|function_id| functions.borrow().get(&function_id).cloned());
+            let target_function_deployment = target_function_deployment_id.and_then(|instance_id| function_deployments.borrow().get(&instance_id).cloned());
+
             let (target_function, target_function_deployment) = match (target_function, target_function_deployment) {
                 (Some(function_id), Some(deployment)) => (function_id, deployment),
                 _ => {

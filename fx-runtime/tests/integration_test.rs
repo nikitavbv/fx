@@ -557,8 +557,12 @@ async fn fetch_stream() {
     assert!(first_chunk_at < Duration::from_secs(2), "expected the first chunk to arrive quickly, got {first_chunk_at:?}, which means the response was buffered instead of streamed");
     assert_eq!(ticks.len(), 10, "expected 10 streamed ticks, got {}", ticks.len());
 
-    let gaps = ticks.windows(2).map(|window| window[1] - window[0]).collect::<Vec<_>>();
-    assert!(gaps.iter().all(|gap| *gap >= Duration::from_millis(500)), "expected ticks to be spread out in time, got gaps {gaps:?}");
+    for (index, tick) in ticks.iter().enumerate() {
+        let expected = Duration::from_secs(index as u64);
+
+        assert!(*tick + Duration::from_millis(200) >= expected, "expected tick {index} to arrive no earlier than {expected:?}, got {tick:?}, which means the ticks were sent in a burst instead of being spaced out");
+    }
+
     assert!(ticks[9] >= Duration::from_secs(9), "expected the last tick to arrive after at least 9s, got {:?}", ticks[9]);
 }
 
@@ -1368,6 +1372,46 @@ async fn sql_migrations_should_not_hang_under_concurrent_load() {
             failures.borrow().iter().take(3).collect::<Vec<_>>()
         );
     }
+}
+
+#[tokio::test]
+async fn requests_wait_for_the_first_definitions_scan_instead_of_failing() {
+    let functions_directory = std::path::Path::new("/tmp/fx/startup-race/functions");
+
+    let _ = fs::remove_dir_all(functions_directory);
+    fs::create_dir_all(functions_directory).unwrap();
+
+    for index in 0..3 {
+        fs::copy("../target/wasm32-unknown-unknown/release/fx_test_app.wasm", functions_directory.join(format!("slow-{index}.wasm"))).unwrap();
+        fs::write(functions_directory.join(format!("slow-{index}.fx.yaml")), "triggers:\n  http:\n  - handler: 'http'\n").unwrap();
+    }
+
+    FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx/startup-race/fx.yaml".into()),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8082 },
+        },
+        workers: Some(1),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9002 }),
+    }).start().unwrap();
+
+    let client = reqwest::Client::new();
+
+    let response = loop {
+        match client.get("http://127.0.0.1:8082/").send().await {
+            Ok(response) => break response,
+            Err(_) => sleep(Duration::from_millis(1)).await,
+        }
+    };
+
+    assert_eq!(200, response.status().as_u16(), "expected the request to wait for the definitions instead of failing, got {:?}", response.text().await.unwrap());
+    assert_eq!("hello fx!", response.text().await.unwrap());
 }
 
 async fn init_fx_server() -> TestClient {

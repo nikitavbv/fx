@@ -33,6 +33,7 @@ pub(crate) struct WorkerConfig {
     pub(crate) blob_tx: flume::Sender<BlobMessage>,
     pub(crate) logger_tx: flume::Sender<LogMessageEvent>,
     pub(crate) management_tx: flume::Sender<ManagementMessage>,
+    pub(crate) ready: tokio::sync::watch::Receiver<bool>,
 }
 
 #[derive(Clone)]
@@ -206,6 +207,7 @@ async fn worker_handle_message(
                 bindings_blob,
                 bindings_kv,
                 bindings_functions,
+                on_ready,
             } = *message;
 
             let deployment = FunctionDeployment::new(
@@ -241,6 +243,11 @@ async fn worker_handle_message(
                         DeploymentInitError::UnknownInstantiationError => warn!(function_id=function_id.as_str(), "failed to create function instance because of unknown instantiation error"),
                         DeploymentInitError::AssertionError => warn!(function_id=function_id.as_str(), "failed to create function instance because of unexpected assertino error within runtime"),
                     };
+
+                    if on_ready.send(()).is_err() {
+                        warn!(function_id=function_id.as_str(), "failed to acknowledge function deployment because the requester is gone");
+                    }
+
                     return;
                 },
             };
@@ -260,6 +267,10 @@ async fn worker_handle_message(
 
             if http_listeners.iter().any(|v| v.host.is_none()) {
                 *world.http_default.borrow_mut() = Some(function_id.clone());
+            }
+
+            if on_ready.send(()).is_err() {
+                warn!(function_id=function_id.as_str(), "failed to acknowledge function deployment because the requester is gone");
             }
         },
         WorkerMessage::RemoveFunction { function_id, on_ready } => {
@@ -397,6 +408,7 @@ async fn worker_handle_http_connection(
             http_default.clone(),
             functions.clone(),
             function_deployments.clone(),
+            worker.ready.clone(),
         ));
     let request_future = graceful.watch(conn);
 

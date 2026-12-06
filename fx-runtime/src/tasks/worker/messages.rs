@@ -41,6 +41,8 @@ pub(crate) struct FunctionDeployMessage {
     pub(crate) bindings_blob: HashMap<String, BlobBindingConfig>,
     pub(crate) bindings_kv: HashMap<String, KvBindingConfig>,
     pub(crate) bindings_functions: HashMap<String, FunctionBindingConfig>,
+
+    pub(crate) on_ready: oneshot::Sender<()>,
 }
 
 pub(crate) struct FunctionInvokeMessage {
