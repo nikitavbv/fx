@@ -1414,6 +1414,34 @@ async fn requests_wait_for_the_first_definitions_scan_instead_of_failing() {
     assert_eq!("hello fx!", response.text().await.unwrap());
 }
 
+#[tokio::test]
+async fn client_disconnect_cancels_the_outgoing_fetch() {
+    let client = init_fx_server().await;
+
+    let response = client.get("/test/fetch/stream-forwarded/10").header("Host", "fetch-introspection.fx.local").send().await.unwrap();
+    assert!(response.status().is_success(), "streaming request failed: {}", response.status());
+
+    let mut stream = response.bytes_stream();
+    let first_chunk = stream.next().await.expect("expected the first chunk").unwrap();
+    assert!(!first_chunk.is_empty(), "expected the first chunk to have data");
+
+    drop(stream);
+
+    let mut cancelled = false;
+    for _ in 0..100 {
+        let body = client.introspection_get("/fragments/functions/test-app-fetch-introspection/network").send().await.unwrap().text().await.unwrap();
+
+        if !body.contains("fxruntime.com") {
+            cancelled = true;
+            break;
+        }
+
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(cancelled, "expected the outgoing fetch to be cancelled after the client disconnected");
+}
+
 async fn init_fx_server() -> TestClient {
     static TEST_SERVER: OnceLock<TestServer> = OnceLock::new();
 
@@ -1507,6 +1535,13 @@ async fn init_fx_server() -> TestClient {
                             .with_trigger_http(Some("sql-introspection.fx.local".to_owned()))
                             .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
                             .with_binding_sql("app".to_owned(), "slow-sql".to_owned())
+                    ).await;
+
+                    server.deploy_function(
+                        FunctionId::new("test-app-fetch-introspection"),
+                        FunctionConfig::new("/tmp/fx/functions/test-app-fetch-introspection.fx.yaml".into())
+                            .with_trigger_http(Some("fetch-introspection.fx.local".to_owned()))
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
                     ).await;
 
                     server.deploy_function(

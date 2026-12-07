@@ -700,7 +700,7 @@ pub(super) fn fx_fetch_handler(
                         }).boxed())),
             abi_http_capnp::http_body::body::Which::FunctionStream(resource_id) => caller.data_mut().self_instance.upgrade()
                 .ok_or(FetchResultError::InternalRuntimeAssertionError)
-                .map(|instance | HttpBody::for_function_stream(instance, resource_id.into())),
+                .map(|instance| HttpBody::for_function_stream(caller.data().runtime_services.local_worker.clone(), instance, resource_id.into())),
         },
     };
 

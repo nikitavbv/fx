@@ -121,6 +121,13 @@ pub extern "C" fn _fx_bytes_drop(resource_id: u64) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn _fx_http_body_drop(resource_id: u64) {
+    RESOURCE_SET.with_borrow_mut(|resources| {
+        resources.http_bodies.remove(resource_id.into());
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn _fx_background_task_poll(resource_id: u64) -> u64 {
     use std::task::{Context, Waker};
     let mut context = Context::from_waker(Waker::noop());

@@ -8,6 +8,7 @@ use {
             FunctionDeploymentId,
             deployment::FunctionDeploymentHandleRequestError,
             instance::FunctionInstance,
+            resource::FunctionStreamResourceId,
         },
         definitions::{
             triggers::FunctionHttpListener,
@@ -56,6 +57,10 @@ pub(crate) enum WorkerLocalMessage {
     FunctionBytesDrop {
         instance: Rc<FunctionInstance>,
         bytes_resource_id: FunctionResourceId,
+    },
+    FunctionHttpBodyDrop {
+        instance: Rc<FunctionInstance>,
+        resource_id: FunctionStreamResourceId,
     },
 }
 

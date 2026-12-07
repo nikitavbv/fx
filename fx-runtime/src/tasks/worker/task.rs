@@ -116,6 +116,7 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
         let (local_message_queue_tx, mut local_message_queue_rx) = async_unsync::unbounded::channel::<WorkerLocalMessage>().into_split();
         let local_controller = LocalWorkerController::new(local_message_queue_tx);
 
+
         loop {
             tokio::select! {
                 message = worker.messages_rx.recv_async() => match message {
@@ -385,6 +386,11 @@ async fn worker_handle_local_message(
         WorkerLocalMessage::FunctionBytesDrop { instance, bytes_resource_id } => {
             if let Err(err) = instance.bytes_drop(&bytes_resource_id).await {
                 warn!("failed to async drop bytes: {err:?}");
+            }
+        },
+        WorkerLocalMessage::FunctionHttpBodyDrop { instance, resource_id } => {
+            if let Err(err) = instance.http_body_drop(&resource_id).await {
+                warn!("failed to async drop http body: {err:?}");
             }
         }
     }

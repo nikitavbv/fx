@@ -16,7 +16,10 @@ use {
             resource::FunctionStreamResourceId,
         },
         effects::fetch::HttpStreamError,
-        tasks::management::{ManagementMessage, FunctionInvokedMessage, RequestEvent, RequestEventMessage},
+        tasks::{
+            worker::LocalWorkerController,
+            management::{ManagementMessage, FunctionInvokedMessage, RequestEvent, RequestEventMessage},
+        },
     },
 };
 
@@ -296,9 +299,9 @@ impl HttpBody {
         self
     }
 
-    pub fn for_function_stream(instance: Rc<FunctionInstance>, resource: FunctionStreamResourceId) -> Self {
+    pub fn for_function_stream(local_worker: LocalWorkerController, instance: Rc<FunctionInstance>, resource: FunctionStreamResourceId) -> Self {
         Self {
-            inner: HttpBodyInner::FunctionStream(SendWrapper::new(FunctionStreamReader::new(instance, resource))),
+            inner: HttpBodyInner::FunctionStream(SendWrapper::new(FunctionStreamReader::new(local_worker, instance, resource))),
             tracker: None,
         }
     }
@@ -351,14 +354,22 @@ mod function_stream_reader {
     use super::*;
 
     pub(crate) struct FunctionStreamReader {
+        local_worker: LocalWorkerController,
         function: Rc<FunctionInstance>,
         resource_id: FunctionStreamResourceId,
         poll_future: Option<LocalBoxFuture<'static, Result<Option<FunctionFrame>, PollFrameError>>>,
     }
 
+    impl Drop for FunctionStreamReader {
+        fn drop(&mut self) {
+            self.local_worker.http_body_drop(self.function.clone(), self.resource_id.clone());
+        }
+    }
+
     impl FunctionStreamReader {
-        pub(crate) fn new(function: Rc<FunctionInstance>, resource_id: FunctionStreamResourceId) -> Self {
+        pub(crate) fn new(local_worker: LocalWorkerController, function: Rc<FunctionInstance>, resource_id: FunctionStreamResourceId) -> Self {
             Self {
+                local_worker,
                 function,
                 resource_id,
                 poll_future: None,

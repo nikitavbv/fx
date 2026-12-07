@@ -5,7 +5,7 @@ use {
     send_wrapper::SendWrapper,
     thiserror::Error,
     crate::{
-        function::{FunctionId, instance::FunctionInstance},
+        function::{FunctionId, resource::FunctionStreamResourceId, instance::FunctionInstance},
         triggers::http::HttpBody,
         tasks::worker::messages::FunctionInvokeError,
         resources::FunctionResourceId,
@@ -203,6 +203,11 @@ pub(crate) mod local_worker_controller {
             pub(crate) fn bytes_drop(&self, instance: Rc<FunctionInstance>, bytes_resource_id: FunctionResourceId) {
                 // error can be ignored here because that means that runtime is being shut down
                 let _ = self.self_tx.send(WorkerLocalMessage::FunctionBytesDrop { instance, bytes_resource_id });
+            }
+
+            pub(crate) fn http_body_drop(&self, instance: Rc<FunctionInstance>, resource_id: FunctionStreamResourceId) {
+                // error can be ignored here because that means that runtime is being shut down
+                let _ = self.self_tx.send(WorkerLocalMessage::FunctionHttpBodyDrop { instance, resource_id });
             }
         }
     }

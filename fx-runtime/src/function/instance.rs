@@ -37,6 +37,7 @@ pub(crate) struct FunctionInstance {
     memory: wasmtime::Memory,
     // fx apis:
     fn_http_body_frame_poll: wasmtime::TypedFunc<u64, u64>,
+    fn_http_body_drop: wasmtime::TypedFunc<u64, ()>,
     fn_bytes_drop: wasmtime::TypedFunc<u64, ()>,
     fn_background_task_poll: wasmtime::TypedFunc<u64, u64>,
     fn_function_response_poll: wasmtime::TypedFunc<u64, u64>,
@@ -78,6 +79,9 @@ impl FunctionInstance {
 
         let fn_http_body_frame_poll = instance.get_typed_func(store.as_context_mut(), "_fx_http_body_frame_poll")
             .map_err(|_| FunctionInstanceInitError::MissingExport)?;
+        let fn_http_body_drop = instance.get_typed_func(store.as_context_mut(), "_fx_http_body_drop")
+            .map_err(|_| FunctionInstanceInitError::MissingExport)?;
+
         let fn_bytes_drop = instance.get_typed_func(store.as_context_mut(), "_fx_bytes_drop")
             .map_err(|_| FunctionInstanceInitError::MissingExport)?;
         let fn_background_task_poll = instance.get_typed_func(store.as_context_mut(), "_fx_background_task_poll")
@@ -103,6 +107,7 @@ impl FunctionInstance {
             store,
             memory,
             fn_http_body_frame_poll,
+            fn_http_body_drop,
             fn_bytes_drop,
             fn_background_task_poll,
             fn_function_response_poll,
@@ -112,6 +117,11 @@ impl FunctionInstance {
         instance.store.lock().await.data_mut().self_instance = send_wrapper::SendWrapper::new(Rc::downgrade(&instance));
 
         Ok(instance)
+    }
+
+    pub(crate) async fn http_body_drop(&self, resource_id: &FunctionStreamResourceId) -> Result<(), WasmFunctionCallError> {
+        let mut store = self.store.lock().await;
+        self.fn_http_body_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(WasmFunctionCallError::from)
     }
 
     pub(crate) async fn bytes_drop(&self, resource_id: &FunctionResourceId) -> Result<(), WasmFunctionCallError> {
@@ -463,6 +473,7 @@ pub(crate) mod function_response_poll {
 
                     let body = match body {
                         abi_http_capnp::http_response::body::Which::FunctionResourceId(resource_id) => HttpBody::for_function_stream(
+                            store.data().runtime_services.local_worker.clone(),
                             store.data().self_instance.upgrade().ok_or(FunctionResponsePollError::AssertionError)?,
                             resource_id.into(),
                         ),

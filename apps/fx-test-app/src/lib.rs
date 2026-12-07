@@ -98,6 +98,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/fetch/body-read-all", get(test_fetch_body_read_all))
             .route("/test/fetch/timeout", get(test_fetch_timeout))
             .route("/test/fetch/stream/{seconds}", get(test_fetch_stream))
+            .route("/test/fetch/stream-forwarded/{seconds}", get(test_fetch_stream_forwarded))
             .route("/test/fetch/delay/{seconds}", get(test_fetch_delay))
             .route("/test/fetch/body-unread", get(test_fetch_body_unread))
             .route("/test/log", get(test_log))
@@ -528,6 +529,16 @@ async fn test_fetch_stream(axum::extract::Path(seconds): axum::extract::Path<u64
         .unwrap()
         .into_body()
         .into_response()
+}
+
+async fn test_fetch_stream_forwarded(axum::extract::Path(seconds): axum::extract::Path<u64>) -> impl IntoResponse {
+    let body = fetch(HttpRequest::get(format!("https://fxruntime.com/test/stream/{}", seconds.min(10))).unwrap()).await.unwrap().into_body();
+
+    let stream = body
+        .map(|chunk| chunk.map_err(|err| std::io::Error::other(format!("{err:?}"))))
+        .then(|chunk| futures::future::ready(chunk));
+
+    axum::response::Response::builder().body(axum::body::Body::from_stream(stream)).unwrap()
 }
 
 async fn test_fetch_body_unread() -> impl IntoResponse {
