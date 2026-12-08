@@ -212,7 +212,10 @@ pub(crate) fn run_management_task(
                                     runtime_state.record_cron_run(name.clone(), function_id.clone(), run_at);
                                     let task_tag_value = format!("{}::{name}", function_id.as_str());
                                     if let Some(delay) = delay {
-                                        metrics.counter_float_increment(MetricKey::new("cron_task_delay_seconds").with_label("task", &task_tag_value), delay.as_seconds_f64());
+                                        let result = metrics.counter_float_increment(MetricKey::new("cron_task_delay_seconds").with_label("task", &task_tag_value), delay.as_seconds_f64());
+                                        if let Err(err) = result {
+                                            error!("failed to record cron delay metric: {err:?}");
+                                        }
                                     }
                                     let result = metrics.counter_float_increment(MetricKey::new("cron_task_iteration_delay_seconds").with_label("task", task_tag_value), iteration_delay.as_secs_f64());
                                     if let Err(err) = result {
