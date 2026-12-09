@@ -372,7 +372,7 @@ async fn function_network_rows(
         .filter(|fetch| fetch.function_id.as_str() == function_id)
         .collect::<Vec<_>>();
 
-    fetches.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+    fetches.sort_by_key(|v| v.started_at);
 
     let rows: Vec<leptos::prelude::AnyView> = fetches.into_iter()
         .map(|fetch| {
