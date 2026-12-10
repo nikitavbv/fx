@@ -273,10 +273,12 @@ async fn function_requests_rows(
     let rows: Vec<leptos::prelude::AnyView> = requests.into_iter()
         .map(|request| {
             let age = now - request.started_at;
+            let stage_age = now - request.stage_changed_at;
 
             view! {
                 <tr>
                     <td class="mono">{request.request_id}</td>
+                    <td>{request.stage.as_str()}<span class="empty-state">" for "</span>{format_age(stage_age)}</td>
                     <td class="number">{format_age(age)}</td>
                 </tr>
             }.into_any()
@@ -286,7 +288,7 @@ async fn function_requests_rows(
     let rows: Vec<leptos::prelude::AnyView> = if rows.is_empty() {
         vec![view! {
             <tr>
-                <td colspan="2" class="empty-state">"no requests in flight"</td>
+                <td colspan="3" class="empty-state">"no requests in flight"</td>
             </tr>
         }.into_any()]
     } else {
@@ -326,12 +328,13 @@ async fn function_page(extract::Path(argument): extract::Path<FunctionIdPathArgu
                 <thead>
                   <tr>
                     <th>request</th>
+                    <th>stage</th>
                     <th class="number">age</th>
                   </tr>
                 </thead>
                 <tbody hx-get={format!("/fragments/functions/{function_id}/requests")} hx-trigger="every 1s" hx-target="this" hx-swap="outerHTML">
                   <tr>
-                    <td colspan="2" class="empty-state">"loading…"</td>
+                    <td colspan="3" class="empty-state">"loading…"</td>
                   </tr>
                 </tbody>
               </table>
