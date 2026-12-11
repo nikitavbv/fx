@@ -1270,6 +1270,9 @@ async fn introspection_reports_internal_sql_requests() {
     let body = client.introspection_get("/fragments/functions/test-app-sql-introspection/network").send().await.unwrap().text().await.unwrap();
     assert!(body.contains("sql.fx.internal"), "expected the running sql request to be listed as outgoing: {body}");
 
+    let body = client.introspection_get("/fragments/functions/test-app-sql-introspection/requests").send().await.unwrap().text().await.unwrap();
+    assert!(body.contains("polling response"), "expected the request to report that it is polling the response: {body}");
+
     let body = write.await.unwrap();
     assert!(body.contains("ok"), "expected the sql request to succeed: {body}");
 
