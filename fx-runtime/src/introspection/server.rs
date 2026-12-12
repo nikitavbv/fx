@@ -8,7 +8,7 @@ use {
     leptos::prelude::*,
     crate::{
         tasks::{
-            management::runtime_state::RuntimeState,
+            management::runtime_state::{RequestStage, RuntimeState},
             worker::{WorkersController, FunctionRemoveError},
         },
         effects::metrics::MetricsRegistry,
@@ -278,7 +278,7 @@ async fn function_requests_rows(
             view! {
                 <tr>
                     <td class="mono">{request.request_id}</td>
-                    <td>{request.stage.as_str()}<span class="empty-state">" for "</span>{format_age(stage_age)}</td>
+                    <td>{format_request_stage(request.stage)}<span class="empty-state">" for "</span>{format_age(stage_age)}</td>
                     <td class="number">{format_age(age)}</td>
                 </tr>
             }.into_any()
@@ -418,4 +418,16 @@ fn format_age(age: Duration) -> String {
 
 fn format_datetime(dt: &DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+}
+
+fn format_request_stage(stage: RequestStage) -> &'static str {
+    match stage {
+        RequestStage::Started => "started",
+        RequestStage::InstanceReady => "instance ready",
+        RequestStage::HttpBodyReady => "http body ready",
+        RequestStage::FunctionResponsePolling => "polling response",
+        RequestStage::FunctionResponseReady => "response ready",
+        RequestStage::BackgroundTasksSpawned => "background tasks spawned",
+        RequestStage::ResultFutureCreated => "result future created",
+    }
 }

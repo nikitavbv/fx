@@ -7,7 +7,7 @@ use {
         triggers::http::HttpBody,
         resources::future::{FunctionBackgroundTask, FunctionResponseFuture, FunctionResponseFuturePollProgress},
         function::instance::{RuntimeServices, InstanceBindings, function_response_poll::FunctionResponsePollError},
-        tasks::management::{ManagementMessage, RequestEvent, RequestEventMessage, RequestStage},
+        tasks::management::{ManagementMessage, RequestEvent, RequestEventMessage, runtime_state::RequestStage},
     },
     super::instance::{FunctionInstanceState, FunctionInstance, FunctionInstanceInitError},
 };

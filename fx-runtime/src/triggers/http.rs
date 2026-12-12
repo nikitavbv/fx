@@ -136,12 +136,13 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
 
             let function_future = target_function_deployment
                 .handle_request(
+                    Some(request_id.clone()),
                     http::Request::from_parts(header, ()),
                     Some(HttpBody::for_stream(
                         body.into_data_stream()
                             .map(|v| v.map_err(|_| HttpStreamError::RequestBodyStreamError))
                             .boxed()
-                    ))
+                    )),
                 );
             // no request timeout: a request may take as long as the client stays connected (like in
             // cloudflare workers, where http requests have no duration limit)

@@ -4,6 +4,17 @@ use {
     crate::function::FunctionId,
 };
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RequestStage {
+    Started,
+    InstanceReady,
+    HttpBodyReady,
+    FunctionResponsePolling,
+    FunctionResponseReady,
+    BackgroundTasksSpawned,
+    ResultFutureCreated,
+}
+
 #[derive(Clone, Debug)]
 pub struct CronTaskInfo {
     pub name: String,
@@ -34,6 +45,8 @@ pub struct InFlightRequest {
     pub request_id: String,
     pub function_id: FunctionId,
     pub started_at: DateTime<Utc>,
+    pub stage: RequestStage,
+    pub stage_changed_at: DateTime<Utc>,
 }
 
 impl RuntimeState {
@@ -93,11 +106,24 @@ impl RuntimeState {
     }
 
     pub fn request_started(&self, request_id: String, function_id: FunctionId) {
+        let now = Utc::now();
+
         self.in_flight_requests.borrow_mut().push(InFlightRequest {
             request_id,
             function_id,
-            started_at: Utc::now(),
+            started_at: now,
+            stage: RequestStage::Started,
+            stage_changed_at: now,
         });
+    }
+
+    pub fn request_progress(&self, request_id: &str, stage: RequestStage) {
+        let mut requests = self.in_flight_requests.borrow_mut();
+
+        if let Some(request) = requests.iter_mut().find(|request| request.request_id == request_id) {
+            request.stage = stage;
+            request.stage_changed_at = Utc::now();
+        }
     }
 
     pub fn request_finished(&self, request_id: &str) {
