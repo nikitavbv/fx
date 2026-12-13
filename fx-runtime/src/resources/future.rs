@@ -8,7 +8,9 @@ use {
             function_response_poll::{FunctionResponsePollError, FunctionResponsePollProgress},
         },
         resources::FunctionResourceId,
+        tasks::management::{ManagementMessage, RequestEvent, RequestEventMessage, runtime_state::FunctionResponsePollState},
         triggers::http::HttpBody,
+        function::FunctionId,
     },
 };
 
@@ -61,22 +63,54 @@ pub(crate) struct FunctionResponseFuture {
     instance: Rc<FunctionInstance>,
     resource_id: FunctionResourceId,
     progress_tracker: Rc<RefCell<FunctionResponseFuturePollProgress>>,
+    management_tx: flume::Sender<ManagementMessage>,
+    function_id: FunctionId,
+    request_id: Option<String>,
+}
+
+fn report_poll(management_tx: &flume::Sender<ManagementMessage>, function_id: &FunctionId, request_id: &Option<String>, state: FunctionResponsePollState) {
+    let Some(request_id) = request_id else {
+        return;
+    };
+
+    if management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
+        request_id: request_id.clone(),
+        function_id: function_id.clone(),
+        event: RequestEvent::Polled(state),
+    })).is_err() {
+        tracing::warn!("failed to send request poll event to management thread.");
+    }
 }
 
 impl FunctionResponseFuture {
-    pub(crate) fn new(instance: Rc<FunctionInstance>, resource_id: FunctionResourceId, progress_tracker: Rc<RefCell<FunctionResponseFuturePollProgress>>) -> Self {
+    pub(crate) fn new(
+        instance: Rc<FunctionInstance>,
+        resource_id: FunctionResourceId,
+        progress_tracker: Rc<RefCell<FunctionResponseFuturePollProgress>>,
+        management_tx: flume::Sender<ManagementMessage>,
+        function_id: FunctionId,
+        request_id: Option<String>,
+    ) -> Self {
+        report_poll(&management_tx, &function_id, &request_id, FunctionResponsePollState::NewPollCallCreated);
+
         Self {
-            inner: Self::start_new_poll_call(instance.clone(), resource_id.clone(), progress_tracker.clone()),
+            inner: Self::start_new_poll_call(instance.clone(), resource_id.clone(), progress_tracker.clone(), management_tx.clone(), function_id.clone(), request_id.clone()),
             instance,
             resource_id,
             progress_tracker,
+            management_tx,
+            function_id,
+            request_id,
         }
     }
 
     fn start_new_poll_call(
         instance: Rc<FunctionInstance>,
         resource_id: FunctionResourceId,
-        progress_tracker: Rc<RefCell<FunctionResponseFuturePollProgress>>
+        progress_tracker: Rc<RefCell<FunctionResponseFuturePollProgress>>,
+        management_tx: flume::Sender<ManagementMessage>,
+        function_id: FunctionId,
+        request_id: Option<String>,
     ) -> LocalBoxFuture<'static, Poll<Result<http::Response<HttpBody>, FunctionResponsePollError>>> {
         async move {
             *progress_tracker.borrow_mut() = FunctionResponseFuturePollProgress::NewPollStarted;
@@ -88,8 +122,12 @@ impl FunctionResponseFuture {
                 progress: function_response_poll_progress.clone(),
                 started_at,
             };
+            report_poll(&management_tx, &function_id, &request_id, FunctionResponsePollState::PollStarted);
+
             let result = instance.function_response_poll(&resource_id, waker, function_response_poll_progress).await;
             let finished_at = Instant::now();
+
+            report_poll(&management_tx, &function_id, &request_id, FunctionResponsePollState::PollDone);
             *progress_tracker.borrow_mut() = FunctionResponseFuturePollProgress::PollDone {
                 elapsed: finished_at - started_at,
                 finished_at,
@@ -107,7 +145,16 @@ impl Future for FunctionResponseFuture {
         match self.inner.poll_unpin(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Poll::Pending) => {
-                self.inner = Self::start_new_poll_call(self.instance.clone(), self.resource_id.clone(), self.progress_tracker.clone());
+                report_poll(&self.management_tx, &self.function_id, &self.request_id, FunctionResponsePollState::NewPollCallCreated);
+
+                self.inner = Self::start_new_poll_call(
+                    self.instance.clone(),
+                    self.resource_id.clone(),
+                    self.progress_tracker.clone(),
+                    self.management_tx.clone(),
+                    self.function_id.clone(),
+                    self.request_id.clone(),
+                );
                 Poll::Pending
             },
             Poll::Ready(Poll::Ready(Err(err))) => {

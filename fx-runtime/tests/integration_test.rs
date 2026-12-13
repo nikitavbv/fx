@@ -1272,6 +1272,7 @@ async fn introspection_reports_internal_sql_requests() {
 
     let body = client.introspection_get("/fragments/functions/test-app-sql-introspection/requests").send().await.unwrap().text().await.unwrap();
     assert!(body.contains("polling response"), "expected the request to report that it is polling the response: {body}");
+    assert!(body.contains("poll "), "expected the request to report its poll call state: {body}");
 
     let body = write.await.unwrap();
     assert!(body.contains("ok"), "expected the sql request to succeed: {body}");
@@ -1443,6 +1444,43 @@ async fn client_disconnect_cancels_the_outgoing_fetch() {
     }
 
     assert!(cancelled, "expected the outgoing fetch to be cancelled after the client disconnected");
+}
+
+#[tokio::test]
+async fn concurrent_requests_on_one_instance_are_not_serialized() {
+    let server = FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx".into()),
+        server: HttpServerConfig { port: ServerPort { value: 8085 } },
+        workers: Some(1),
+        functions_dir: "/tmp/fx/functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9005 }),
+    }).start().unwrap();
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+            .with_trigger_http(None)
+    ).await.unwrap();
+
+    let started_at = Instant::now();
+
+    let requests = (0..4).map(|_| async {
+        let response = reqwest::Client::new().get("http://127.0.0.1:8085/test/sleep").send().await.unwrap();
+
+        response.status().as_u16()
+    });
+
+    for status in futures::future::join_all(requests).await {
+        assert_eq!(200, status, "every concurrent request on the single instance should complete");
+    }
+
+    assert!(started_at.elapsed() < Duration::from_secs(6), "4 requests sleeping 3s on one instance took {:?}, which means they were serialized", started_at.elapsed());
 }
 
 async fn init_fx_server() -> TestClient {

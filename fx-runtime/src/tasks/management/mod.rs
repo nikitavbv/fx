@@ -17,7 +17,7 @@ use {
         },
         introspection::run_introspection_server,
     },
-    self::runtime_state::{RequestStage, RuntimeState},
+    self::runtime_state::{FunctionResponsePollState, RequestStage, RuntimeState},
 };
 
 pub(crate) mod runtime_state;
@@ -72,6 +72,7 @@ pub(crate) struct RequestEventMessage {
 pub(crate) enum RequestEvent {
     Started,
     Progress(RequestStage),
+    Polled(FunctionResponsePollState),
     Finished,
 }
 
@@ -187,6 +188,7 @@ pub(crate) fn run_management_task(
                                     match msg.event {
                                         RequestEvent::Started => runtime_state.request_started(msg.request_id, msg.function_id),
                                         RequestEvent::Progress(stage) => runtime_state.request_progress(&msg.request_id, stage),
+                                        RequestEvent::Polled(state) => runtime_state.request_polled(&msg.request_id, state),
                                         RequestEvent::Finished => runtime_state.request_finished(&msg.request_id),
                                     }
                                 },

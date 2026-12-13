@@ -222,7 +222,14 @@ pub(crate) mod handle_request {
                     let future_response_polling_progress = Rc::new(RefCell::new(FunctionResponseFuturePollProgress::Init));
                     *progress.borrow_mut() = RequestHandleProgress::FunctionResponsePolling(future_response_polling_progress.clone());
                     report(RequestStage::FunctionResponsePolling);
-                    let result = FunctionResponseFuture::new(instance.clone(), response_resource_id, future_response_polling_progress).await;
+                    let result = FunctionResponseFuture::new(
+                        instance.clone(),
+                        response_resource_id,
+                        future_response_polling_progress,
+                        management.clone(),
+                        function_id.clone(),
+                        request_id.clone(),
+                    ).await;
                     *progress.borrow_mut() = RequestHandleProgress::FunctionResponseReady;
                     report(RequestStage::FunctionResponseReady);
 

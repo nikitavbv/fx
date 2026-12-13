@@ -8,7 +8,7 @@ use {
     leptos::prelude::*,
     crate::{
         tasks::{
-            management::runtime_state::{RequestStage, RuntimeState},
+            management::runtime_state::{FunctionResponsePollState, RequestStage, RuntimeState},
             worker::{WorkersController, FunctionRemoveError},
         },
         effects::metrics::MetricsRegistry,
@@ -274,11 +274,17 @@ async fn function_requests_rows(
         .map(|request| {
             let age = now - request.started_at;
             let stage_age = now - request.stage_changed_at;
+            let poll_state = match request.poll_state {
+                Some(state) => format!("{} · {}", request.poll_calls, format_poll_state(state)),
+                None => "-".to_owned(),
+            };
+            let poll_state_age = request.poll_state_changed_at.map(|changed_at| now - changed_at);
 
             view! {
                 <tr>
                     <td class="mono">{request.request_id}</td>
                     <td>{format_request_stage(request.stage)}<span class="empty-state">" for "</span>{format_age(stage_age)}</td>
+                    <td>{poll_state}{poll_state_age.map(|age| view! { <span class="empty-state">" for "</span>{format_age(age)} })}</td>
                     <td class="number">{format_age(age)}</td>
                 </tr>
             }.into_any()
@@ -288,7 +294,7 @@ async fn function_requests_rows(
     let rows: Vec<leptos::prelude::AnyView> = if rows.is_empty() {
         vec![view! {
             <tr>
-                <td colspan="3" class="empty-state">"no requests in flight"</td>
+                <td colspan="4" class="empty-state">"no requests in flight"</td>
             </tr>
         }.into_any()]
     } else {
@@ -329,12 +335,13 @@ async fn function_page(extract::Path(argument): extract::Path<FunctionIdPathArgu
                   <tr>
                     <th>request</th>
                     <th>stage</th>
+                    <th>poll calls</th>
                     <th class="number">age</th>
                   </tr>
                 </thead>
                 <tbody hx-get={format!("/fragments/functions/{function_id}/requests")} hx-trigger="every 1s" hx-target="this" hx-swap="outerHTML">
                   <tr>
-                    <td colspan="3" class="empty-state">"loading…"</td>
+                    <td colspan="4" class="empty-state">"loading…"</td>
                   </tr>
                 </tbody>
               </table>
@@ -418,6 +425,14 @@ fn format_age(age: Duration) -> String {
 
 fn format_datetime(dt: &DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+}
+
+fn format_poll_state(state: FunctionResponsePollState) -> &'static str {
+    match state {
+        FunctionResponsePollState::NewPollCallCreated => "new poll call created",
+        FunctionResponsePollState::PollStarted => "poll started",
+        FunctionResponsePollState::PollDone => "poll done",
+    }
 }
 
 fn format_request_stage(stage: RequestStage) -> &'static str {

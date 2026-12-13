@@ -15,6 +15,13 @@ pub(crate) enum RequestStage {
     ResultFutureCreated,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FunctionResponsePollState {
+    NewPollCallCreated,
+    PollStarted,
+    PollDone,
+}
+
 #[derive(Clone, Debug)]
 pub struct CronTaskInfo {
     pub name: String,
@@ -47,6 +54,9 @@ pub struct InFlightRequest {
     pub started_at: DateTime<Utc>,
     pub stage: RequestStage,
     pub stage_changed_at: DateTime<Utc>,
+    pub poll_calls: u64,
+    pub poll_state: Option<FunctionResponsePollState>,
+    pub poll_state_changed_at: Option<DateTime<Utc>>,
 }
 
 impl RuntimeState {
@@ -114,6 +124,9 @@ impl RuntimeState {
             started_at: now,
             stage: RequestStage::Started,
             stage_changed_at: now,
+            poll_calls: 0,
+            poll_state: None,
+            poll_state_changed_at: None,
         });
     }
 
@@ -123,6 +136,19 @@ impl RuntimeState {
         if let Some(request) = requests.iter_mut().find(|request| request.request_id == request_id) {
             request.stage = stage;
             request.stage_changed_at = Utc::now();
+        }
+    }
+
+    pub fn request_polled(&self, request_id: &str, state: FunctionResponsePollState) {
+        let mut requests = self.in_flight_requests.borrow_mut();
+
+        if let Some(request) = requests.iter_mut().find(|request| request.request_id == request_id) {
+            if matches!(state, FunctionResponsePollState::NewPollCallCreated) {
+                request.poll_calls += 1;
+            }
+
+            request.poll_state = Some(state);
+            request.poll_state_changed_at = Some(Utc::now());
         }
     }
 
