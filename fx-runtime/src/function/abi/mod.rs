@@ -17,7 +17,8 @@ use {
     send_wrapper::SendWrapper,
     crate::{
         effects::fetch::{FetchBodyStream, fetch_finished},
-        tasks::management::{ManagementMessage, FetchEventMessage, FetchEvent},
+        tasks::management::{ManagementMessage, FetchEventMessage, FetchEvent, RequestEvent, RequestEventMessage},
+        function::FunctionId,
     },
     fx_types::abi::{
         ResourceMoveFromHostResult,
@@ -245,6 +246,52 @@ pub(super) fn fx_bytes_move_handler(mut caller: wasmtime::Caller<'_, FunctionIns
     }) as u64
 }
 
+struct TrackingWaker {
+    request_id: String,
+    function_id: FunctionId,
+    resource: String,
+    management_tx: flume::Sender<ManagementMessage>,
+    inner: std::task::Waker,
+}
+
+impl std::task::Wake for TrackingWaker {
+    fn wake(self: std::sync::Arc<Self>) {
+        TrackingWaker::wake_by_ref(&self);
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        if self.management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
+            request_id: self.request_id.clone(),
+            function_id: self.function_id.clone(),
+            event: RequestEvent::Woken { resource: self.resource.clone() },
+        })).is_err() {
+            warn!("failed to send request woken event to management thread.");
+        }
+
+        self.inner.wake_by_ref();
+    }
+}
+
+fn track_waker(
+    waker: std::task::Waker,
+    request_id: Option<String>,
+    function_id: FunctionId,
+    management_tx: flume::Sender<ManagementMessage>,
+    resource: String,
+) -> std::task::Waker {
+    let Some(request_id) = request_id else {
+        return waker;
+    };
+
+    std::task::Waker::from(std::sync::Arc::new(TrackingWaker {
+        request_id,
+        function_id,
+        resource,
+        management_tx,
+        inner: waker,
+    }))
+}
+
 pub(super) fn fx_unit_future_poll(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64, result_addr: u64) -> u64 {
     let prev_progress = caller.data_mut().progress_tracker.replace(FunctionProgressTracker::UnitFuturePoll);
 
@@ -253,11 +300,18 @@ pub(super) fn fx_unit_future_poll(mut caller: wasmtime::Caller<'_, FunctionInsta
         let function_state = caller.data_mut();
 
         let waker = match function_state.waker.as_ref() {
-            Some(v) => v,
+            Some(v) => v.clone(),
             None => return UnitFuturePollResultCode::InternalRuntimeAssertionError as u64,
         };
+        let waker = track_waker(
+            waker,
+            function_state.current_request_id.clone(),
+            function_state.function_id.clone(),
+            function_state.runtime_services.management.clone(),
+            "unit future".to_owned(),
+        );
 
-        let mut cx = std::task::Context::from_waker(waker);
+        let mut cx = std::task::Context::from_waker(&waker);
         let future = match function_state.resource_set.unit_futures.get_mut(key.clone()) {
             Some(v) => v,
             None => return UnitFuturePollResultCode::ResourceNotFound as u64,
@@ -308,7 +362,9 @@ pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, Funct
             Some(v) => v,
             None => return FetchResultPollResultCode::InternalRuntimeAssertionError as u64,
         };
-        let mut cx = std::task::Context::from_waker(&waker);
+        let request_id = function_state.current_request_id.clone();
+        let function_id = function_state.function_id.clone();
+        let management_tx = function_state.runtime_services.management.clone();
 
         let resource_table = &mut function_state.resource_set.fetch_result_futures;
 
@@ -316,6 +372,15 @@ pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, Funct
             Some(v) => v,
             None => return FetchResultPollResultCode::ResourceNotFound as u64,
         };
+
+        let waker = track_waker(
+            waker,
+            request_id,
+            function_id,
+            management_tx,
+            format!("fetch {}", future.uri.as_ref().map(|v| v.to_string()).unwrap_or_default()),
+        );
+        let mut cx = std::task::Context::from_waker(&waker);
         match future.future.poll_unpin(&mut cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(result) => {
@@ -433,6 +498,13 @@ pub(super) fn fx_http_body_poll_frame(mut caller: wasmtime::Caller<'_, FunctionI
         Some(v) => v,
         None => return AbiOperationResultCode::InternalRuntimeAssertionError as u64,
     };
+    let waker = track_waker(
+        waker,
+        caller.data().current_request_id.clone(),
+        caller.data().function_id.clone(),
+        caller.data().runtime_services.management.clone(),
+        "http body".to_owned(),
+    );
     let mut cx = std::task::Context::from_waker(&waker);
 
     let result = match caller.data_mut().resource_set.http_bodies.get_mut(resource_id.into()) {
