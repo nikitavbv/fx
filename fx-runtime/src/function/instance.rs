@@ -204,7 +204,7 @@ pub(crate) mod http_body_frame_poll {
     }
 
     impl FunctionInstance {
-        pub(crate) async fn http_body_frame_poll(&self, resource_id: &FunctionStreamResourceId, waker: std::task::Waker) -> Poll<Result<Option<FunctionFrame>, HttpBodyFramePollError>> {
+        pub(crate) async fn http_body_frame_poll(&self, resource_id: &FunctionStreamResourceId, waker: std::task::Waker, request_id: Option<String>) -> Poll<Result<Option<FunctionFrame>, HttpBodyFramePollError>> {
             let mut store = tokio::select! {
                 store = self.store.lock() => store,
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
@@ -213,6 +213,7 @@ pub(crate) mod http_body_frame_poll {
                 },
             };
             store.data_mut().waker = Some(waker);
+            store.data_mut().current_request_id = request_id;
 
             let async_operation_addr = self.fn_http_body_frame_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
                 .map(|v| v as usize)
@@ -334,6 +335,7 @@ pub(crate) mod background_task_poll {
         pub(crate) async fn background_task_poll(&self, resource_id: &FunctionResourceId, waker: std::task::Waker) -> Result<Poll<()>, BackgroundTaskPollError> {
             let mut store = self.store.lock().await;
             store.data_mut().waker = Some(waker);
+            store.data_mut().current_request_id = None;
             self.fn_background_task_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
                 .map_err(WasmFunctionCallError::from)
                 .map_err(BackgroundTaskPollError::from)
@@ -397,6 +399,7 @@ pub(crate) mod function_response_poll {
             resource_id: &FunctionResourceId,
             waker: std::task::Waker,
             progress: Rc<RefCell<FunctionResponsePollProgress>>,
+            request_id: Option<String>,
         ) -> Poll<Result<http::Response<HttpBody>, FunctionResponsePollError>> {
             let mut store = match self.store_lock().await {
                 Ok(v) => v,
@@ -405,6 +408,7 @@ pub(crate) mod function_response_poll {
             *progress.borrow_mut() = FunctionResponsePollProgress::StoreLockObtained({
                 let data = store.data_mut();
                 data.waker = Some(waker);
+                data.current_request_id = request_id;
 
                 let progress_tracker = Rc::new(RefCell::new(FunctionProgressTracker::Init));
                 *data.progress_tracker = progress_tracker.clone();
@@ -476,6 +480,7 @@ pub(crate) mod function_response_poll {
                             store.data().runtime_services.local_worker.clone(),
                             store.data().self_instance.upgrade().ok_or(FunctionResponsePollError::AssertionError)?,
                             resource_id.into(),
+                            store.data().current_request_id.clone(),
                         ),
                         abi_http_capnp::http_response::body::Which::HostResourceId(resource_id) => store.data_mut().resource_set.http_bodies.remove(resource_id.into())
                             .ok_or(FunctionResponsePollError::HostResourceNotFound)?,
@@ -528,6 +533,7 @@ pub(crate) struct FunctionInstanceState {
     pub(crate) runtime_services: RuntimeServices,
 
     pub(crate) function_id: FunctionId,
+    pub(crate) current_request_id: Option<String>,
 
     pub(crate) resource_set: FunctionResources,
     pub(crate) tasks_background: Vec<FunctionResourceId>,
@@ -570,6 +576,7 @@ pub mod function_instance_state_new {
                 runtime_services,
 
                 function_id,
+                current_request_id: None,
 
                 resource_set: FunctionResources::new(),
                 tasks_background: Vec::new(),
@@ -641,6 +648,7 @@ impl InstanceBindings {
 pub(crate) struct FunctionFramePollFuture {
     instance: Rc<FunctionInstance>,
     resource_id: FunctionStreamResourceId,
+    request_id: Option<String>,
 
     inner_poll_future: Option<LocalBoxFuture<'static, Poll<FunctionFramePollResult>>>,
 }
@@ -648,10 +656,11 @@ pub(crate) struct FunctionFramePollFuture {
 type FunctionFramePollResult = Result<Option<FunctionFrame>, FunctionFramePollError>;
 
 impl FunctionFramePollFuture {
-    pub(crate) fn new(instance: Rc<FunctionInstance>, resource_id: FunctionStreamResourceId) -> Self {
+    pub(crate) fn new(instance: Rc<FunctionInstance>, resource_id: FunctionStreamResourceId, request_id: Option<String>) -> Self {
         Self {
             instance,
             resource_id,
+            request_id,
             inner_poll_future: None,
         }
     }
@@ -690,12 +699,13 @@ impl Future for FunctionFramePollFuture {
     fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
         let instance = self.instance.clone();
         let resource_id = self.resource_id.clone();
+        let request_id = self.request_id.clone();
 
         let result = self.inner_poll_future
             .get_or_insert_with(|| {
                 async move {
                     let waker = std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
-                    match instance.http_body_frame_poll(&resource_id, waker).await {
+                    match instance.http_body_frame_poll(&resource_id, waker, request_id).await {
                         Poll::Pending => Poll::Pending,
                         Poll::Ready(Err(err)) => Poll::Ready(Err(FunctionFramePollError::from(err))),
                         Poll::Ready(Ok(v)) => Poll::Ready(Ok(v)),
