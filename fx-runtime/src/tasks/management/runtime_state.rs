@@ -57,6 +57,9 @@ pub struct InFlightRequest {
     pub poll_calls: u64,
     pub poll_state: Option<FunctionResponsePollState>,
     pub poll_state_changed_at: Option<DateTime<Utc>>,
+    pub wakes: u64,
+    pub last_wake_at: Option<DateTime<Utc>>,
+    pub last_woken_resource: Option<String>,
 }
 
 impl RuntimeState {
@@ -127,6 +130,9 @@ impl RuntimeState {
             poll_calls: 0,
             poll_state: None,
             poll_state_changed_at: None,
+            wakes: 0,
+            last_wake_at: None,
+            last_woken_resource: None,
         });
     }
 
@@ -149,6 +155,21 @@ impl RuntimeState {
 
             request.poll_state = Some(state);
             request.poll_state_changed_at = Some(Utc::now());
+        }
+    }
+
+    pub fn request_woken(&self, request_id: &str, resource: String) -> bool {
+        let mut requests = self.in_flight_requests.borrow_mut();
+
+        match requests.iter_mut().find(|request| request.request_id == request_id) {
+            Some(request) => {
+                request.wakes += 1;
+                request.last_wake_at = Some(Utc::now());
+                request.last_woken_resource = Some(resource);
+
+                true
+            },
+            None => false,
         }
     }
 

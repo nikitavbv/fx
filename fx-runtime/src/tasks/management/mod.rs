@@ -73,6 +73,7 @@ pub(crate) enum RequestEvent {
     Started,
     Progress(RequestStage),
     Polled(FunctionResponsePollState),
+    Woken { resource: String },
     Finished,
 }
 
@@ -189,6 +190,11 @@ pub(crate) fn run_management_task(
                                         RequestEvent::Started => runtime_state.request_started(msg.request_id, msg.function_id),
                                         RequestEvent::Progress(stage) => runtime_state.request_progress(&msg.request_id, stage),
                                         RequestEvent::Polled(state) => runtime_state.request_polled(&msg.request_id, state),
+                                        RequestEvent::Woken { resource } => {
+                                            if !runtime_state.request_woken(&msg.request_id, resource) {
+                                                tracing::warn!(request_id = msg.request_id.as_str(), "wake fired for a request that is no longer in flight");
+                                            }
+                                        },
                                         RequestEvent::Finished => runtime_state.request_finished(&msg.request_id),
                                     }
                                 },

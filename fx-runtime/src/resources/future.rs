@@ -124,7 +124,7 @@ impl FunctionResponseFuture {
             };
             report_poll(&management_tx, &function_id, &request_id, FunctionResponsePollState::PollStarted);
 
-            let result = instance.function_response_poll(&resource_id, waker, function_response_poll_progress).await;
+            let result = instance.function_response_poll(&resource_id, waker, function_response_poll_progress, request_id.clone()).await;
             let finished_at = Instant::now();
 
             report_poll(&management_tx, &function_id, &request_id, FunctionResponsePollState::PollDone);

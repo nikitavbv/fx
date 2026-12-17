@@ -1296,6 +1296,9 @@ async fn introspection_keeps_outgoing_requests_while_the_body_is_streamed() {
     let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
     assert!(body.contains(url), "expected the outgoing request to still be listed while its body is being streamed: {body}");
 
+    let body = client.introspection_get("/fragments/functions/test-app/requests").send().await.unwrap().text().await.unwrap();
+    assert!(body.contains(&format!("fetch https://{url}")), "expected the request to report that it was woken by its fetch: {body}");
+
     let body = response.text().await.unwrap();
     assert!(!body.is_empty(), "expected the streamed response to produce data");
 
