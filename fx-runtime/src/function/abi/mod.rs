@@ -278,10 +278,15 @@ fn track_waker(
     function_id: FunctionId,
     management_tx: flume::Sender<ManagementMessage>,
     resource: String,
+    request_task_waker: Option<std::task::Waker>,
 ) -> std::task::Waker {
     let Some(request_id) = request_id else {
         return waker;
     };
+
+    if let Some(request_task_waker) = request_task_waker && !waker.will_wake(&request_task_waker) {
+        warn!(request_id = request_id.as_str(), resource = resource.as_str(), "host future is armed with a waker that does not belong to the request's task");
+    }
 
     std::task::Waker::from(std::sync::Arc::new(TrackingWaker {
         request_id,
@@ -309,6 +314,7 @@ pub(super) fn fx_unit_future_poll(mut caller: wasmtime::Caller<'_, FunctionInsta
             function_state.function_id.clone(),
             function_state.runtime_services.management.clone(),
             "unit future".to_owned(),
+            function_state.request_task_waker.clone(),
         );
 
         let mut cx = std::task::Context::from_waker(&waker);
@@ -365,6 +371,7 @@ pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, Funct
         let request_id = function_state.current_request_id.clone();
         let function_id = function_state.function_id.clone();
         let management_tx = function_state.runtime_services.management.clone();
+        let request_task_waker = function_state.request_task_waker.clone();
 
         let resource_table = &mut function_state.resource_set.fetch_result_futures;
 
@@ -379,6 +386,7 @@ pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, Funct
             function_id,
             management_tx,
             format!("fetch {}", future.uri.as_ref().map(|v| v.to_string()).unwrap_or_default()),
+            request_task_waker,
         );
         let mut cx = std::task::Context::from_waker(&waker);
         match future.future.poll_unpin(&mut cx) {
@@ -504,6 +512,7 @@ pub(super) fn fx_http_body_poll_frame(mut caller: wasmtime::Caller<'_, FunctionI
         caller.data().function_id.clone(),
         caller.data().runtime_services.management.clone(),
         "http body".to_owned(),
+        caller.data().request_task_waker.clone(),
     );
     let mut cx = std::task::Context::from_waker(&waker);
 
