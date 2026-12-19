@@ -6,7 +6,7 @@ pub(crate) use fx_types::{
 };
 
 use {
-    std::{task::Poll, time::{SystemTime, UNIX_EPOCH, Instant}, str::FromStr, collections::HashMap, rc::Rc, cell::RefCell},
+    std::{task::{Poll, Wake, Waker}, sync::Arc, time::{SystemTime, UNIX_EPOCH, Instant}, str::FromStr, collections::HashMap, rc::Rc, cell::RefCell},
     tokio::time::Duration,
     tracing::{debug, error, warn},
     http::Method,
@@ -251,15 +251,15 @@ struct TrackingWaker {
     function_id: FunctionId,
     resource: String,
     management_tx: flume::Sender<ManagementMessage>,
-    inner: std::task::Waker,
+    inner: Waker,
 }
 
-impl std::task::Wake for TrackingWaker {
-    fn wake(self: std::sync::Arc<Self>) {
+impl Wake for TrackingWaker {
+    fn wake(self: Arc<Self>) {
         TrackingWaker::wake_by_ref(&self);
     }
 
-    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+    fn wake_by_ref(self: &Arc<Self>) {
         if self.management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
             request_id: self.request_id.clone(),
             function_id: self.function_id.clone(),
@@ -273,13 +273,13 @@ impl std::task::Wake for TrackingWaker {
 }
 
 fn track_waker(
-    waker: std::task::Waker,
+    waker: Waker,
     request_id: Option<String>,
     function_id: FunctionId,
     management_tx: flume::Sender<ManagementMessage>,
     resource: String,
-    request_task_waker: Option<std::task::Waker>,
-) -> std::task::Waker {
+    request_task_waker: Option<Waker>,
+) -> Waker {
     let Some(request_id) = request_id else {
         return waker;
     };
@@ -288,7 +288,7 @@ fn track_waker(
         warn!(request_id = request_id.as_str(), resource = resource.as_str(), "host future is armed with a waker that does not belong to the request's task");
     }
 
-    std::task::Waker::from(std::sync::Arc::new(TrackingWaker {
+    Waker::from(Arc::new(TrackingWaker {
         request_id,
         function_id,
         resource,
@@ -781,7 +781,7 @@ pub(super) fn fx_fetch_handler(
                         }).boxed())),
             abi_http_capnp::http_body::body::Which::FunctionStream(resource_id) => caller.data_mut().self_instance.upgrade()
                 .ok_or(FetchResultError::InternalRuntimeAssertionError)
-                .map(|instance| HttpBody::for_function_stream(caller.data().runtime_services.local_worker.clone(), instance, resource_id.into(), caller.data().current_request_id.clone())),
+                .map(|instance| HttpBody::for_function_stream(caller.data().runtime_services.local_worker.clone(), instance, resource_id.into(), caller.data().current_request_id.clone(), caller.data().waker.clone().unwrap_or_else(|| Waker::noop().clone()))),
         },
     };
 
