@@ -66,6 +66,27 @@ pub(crate) struct FunctionResponseFuture {
     management_tx: flume::Sender<ManagementMessage>,
     function_id: FunctionId,
     request_id: Option<String>,
+    completed: bool,
+}
+
+impl Drop for FunctionResponseFuture {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+
+        let Some(request_id) = self.request_id.as_ref() else {
+            return;
+        };
+
+        if self.management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
+            request_id: request_id.clone(),
+            function_id: self.function_id.clone(),
+            event: RequestEvent::Aborted,
+        })).is_err() {
+            tracing::warn!("failed to send request aborted event to management thread.");
+        }
+    }
 }
 
 fn report_poll(management_tx: &flume::Sender<ManagementMessage>, function_id: &FunctionId, request_id: &Option<String>, state: FunctionResponsePollState) {
@@ -101,6 +122,7 @@ impl FunctionResponseFuture {
             management_tx,
             function_id,
             request_id,
+            completed: false,
         }
     }
 
@@ -158,12 +180,16 @@ impl Future for FunctionResponseFuture {
                 Poll::Pending
             },
             Poll::Ready(Poll::Ready(Err(err))) => {
+                self.completed = true;
                 if err == FunctionResponsePollError::FunctionPanicked || err == FunctionResponsePollError::FunctionCrashed {
                     *self.instance.has_panicked.borrow_mut() = true;
                 }
                 Poll::Ready(Err(err))
             },
-            Poll::Ready(Poll::Ready(Ok(v))) => Poll::Ready(Ok(v)),
+            Poll::Ready(Poll::Ready(Ok(v))) => {
+                self.completed = true;
+                Poll::Ready(Ok(v))
+            },
         }
     }
 }

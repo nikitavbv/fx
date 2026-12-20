@@ -60,6 +60,7 @@ pub struct InFlightRequest {
     pub wakes: u64,
     pub last_wake_at: Option<DateTime<Utc>>,
     pub last_woken_resource: Option<String>,
+    pub aborted_at: Option<DateTime<Utc>>,
 }
 
 impl RuntimeState {
@@ -133,6 +134,7 @@ impl RuntimeState {
             wakes: 0,
             last_wake_at: None,
             last_woken_resource: None,
+            aborted_at: None,
         });
     }
 
@@ -170,6 +172,14 @@ impl RuntimeState {
                 true
             },
             None => false,
+        }
+    }
+
+    pub fn request_aborted(&self, request_id: &str) {
+        let mut requests = self.in_flight_requests.borrow_mut();
+
+        if let Some(request) = requests.iter_mut().find(|request| request.request_id == request_id) {
+            request.aborted_at = Some(Utc::now());
         }
     }
 

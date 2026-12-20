@@ -300,9 +300,9 @@ impl HttpBody {
         self
     }
 
-    pub fn for_function_stream(local_worker: LocalWorkerController, instance: Rc<FunctionInstance>, resource: FunctionStreamResourceId, request_id: Option<String>, task_waker: std::task::Waker) -> Self {
+    pub fn for_function_stream(local_worker: LocalWorkerController, instance: Rc<FunctionInstance>, resource: FunctionStreamResourceId, request_id: Option<String>) -> Self {
         Self {
-            inner: HttpBodyInner::FunctionStream(SendWrapper::new(FunctionStreamReader::new(local_worker, instance, resource, request_id, task_waker))),
+            inner: HttpBodyInner::FunctionStream(SendWrapper::new(FunctionStreamReader::new(local_worker, instance, resource, request_id))),
             tracker: None,
         }
     }
@@ -359,7 +359,6 @@ mod function_stream_reader {
         function: Rc<FunctionInstance>,
         resource_id: FunctionStreamResourceId,
         request_id: Option<String>,
-        task_waker: std::task::Waker,
         poll_future: Option<LocalBoxFuture<'static, Result<Option<FunctionFrame>, PollFrameError>>>,
     }
 
@@ -370,13 +369,12 @@ mod function_stream_reader {
     }
 
     impl FunctionStreamReader {
-        pub(crate) fn new(local_worker: LocalWorkerController, function: Rc<FunctionInstance>, resource_id: FunctionStreamResourceId, request_id: Option<String>, task_waker: std::task::Waker) -> Self {
+        pub(crate) fn new(local_worker: LocalWorkerController, function: Rc<FunctionInstance>, resource_id: FunctionStreamResourceId, request_id: Option<String>) -> Self {
             Self {
                 local_worker,
                 function,
                 resource_id,
                 request_id,
-                task_waker,
                 poll_future: None,
             }
         }
@@ -416,9 +414,8 @@ mod function_stream_reader {
                     let function = self.function.clone();
                     let resource_id = self.resource_id.clone();
                     let request_id = self.request_id.clone();
-                    let task_waker = self.task_waker.clone();
 
-                    FunctionFramePollFuture::new(function.clone(), resource_id.clone(), request_id, task_waker).map(|v| v.map_err(PollFrameError::from)).boxed_local()
+                    FunctionFramePollFuture::new(function.clone(), resource_id.clone(), request_id).map(|v| v.map_err(PollFrameError::from)).boxed_local()
                 },
             };
 
