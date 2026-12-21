@@ -61,7 +61,8 @@ impl FunctionInstance {
             bindings,
         ).map_err(FunctionInstanceInitError::from)?);
         store.limiter(|state| &mut state.limits);
-        store.epoch_deadline_callback(|_store_ctx| {
+        store.epoch_deadline_callback(|mut store_ctx| {
+            store_ctx.data_mut().preempted = true;
             Ok(wasmtime::UpdateDeadline::YieldCustom(SCHEDULING_YIELD_INTERVALS, async {
                 tokio::time::sleep(std::time::Duration::ZERO).await;
                 tokio::task::yield_now().await;
@@ -213,6 +214,7 @@ pub(crate) mod http_body_frame_poll {
                 },
             };
             store.data_mut().waker = Some(waker);
+            store.data_mut().preempted = false;
             store.data_mut().current_request_id = request_id;
 
             let async_operation_addr = self.fn_http_body_frame_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
@@ -236,7 +238,10 @@ pub(crate) mod http_body_frame_poll {
             };
 
             match poll_result.tag {
-                2 => Poll::Pending,
+                2 => {
+                    store.data().wake_if_preempted();
+                    Poll::Pending
+                },
                 0 => Poll::Ready(Ok(None)),
                 1 => Poll::Ready(Ok(Some({
                     let addr = poll_result.frame_bytes_addr as usize;
@@ -335,15 +340,20 @@ pub(crate) mod background_task_poll {
         pub(crate) async fn background_task_poll(&self, resource_id: &FunctionResourceId, waker: Waker) -> Result<Poll<()>, BackgroundTaskPollError> {
             let mut store = self.store.lock().await;
             store.data_mut().waker = Some(waker);
+            store.data_mut().preempted = false;
             store.data_mut().current_request_id = None;
-            self.fn_background_task_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
+            let result = self.fn_background_task_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
                 .map_err(WasmFunctionCallError::from)
                 .map_err(BackgroundTaskPollError::from)
                 .and_then(|v| match v {
                     1 => Ok(Poll::Pending),
                     0 => Ok(Poll::Ready(())),
                     _other => Err(BackgroundTaskPollError::AbiError),
-                })
+                })?;
+            if result.is_pending() {
+                store.data().wake_if_preempted();
+            }
+            Ok(result)
         }
     }
 }
@@ -408,6 +418,7 @@ pub(crate) mod function_response_poll {
             *progress.borrow_mut() = FunctionResponsePollProgress::StoreLockObtained({
                 let data = store.data_mut();
                 data.waker = Some(waker);
+                data.preempted = false;
                 data.current_request_id = request_id;
 
                 let progress_tracker = Rc::new(RefCell::new(FunctionProgressTracker::Init));
@@ -438,7 +449,10 @@ pub(crate) mod function_response_poll {
             };
 
             match result.tag {
-                1 => Poll::Pending,
+                1 => {
+                    store.data().wake_if_preempted();
+                    Poll::Pending
+                },
                 0 => Poll::Ready({
                     let addr = result.response_bytes_addr as usize;
                     let len = result.response_bytes_len as usize;
@@ -529,6 +543,7 @@ pub(crate) struct FunctionInstanceState {
     pub(crate) self_instance: send_wrapper::SendWrapper<Weak<FunctionInstance>>,
 
     pub(crate) waker: Option<Waker>,
+    pub(crate) preempted: bool,
     pub(crate) progress_tracker: send_wrapper::SendWrapper<Rc<RefCell<FunctionProgressTracker>>>,
     pub(crate) runtime_services: RuntimeServices,
 
@@ -541,6 +556,16 @@ pub(crate) struct FunctionInstanceState {
     pub(crate) bindings: InstanceBindings,
     pub(crate) http_client: reqwest::Client,
     pub(crate) metrics: FunctionMetricsState,
+}
+
+impl FunctionInstanceState {
+    // If Wasmtime preempted the call, a host wakeup fired while suspended was consumed
+    // to resume preemption rather than starting a new poll; re-wake instead of parking.
+    pub(crate) fn wake_if_preempted(&self) {
+        if self.preempted && let Some(waker) = self.waker.as_ref() {
+            waker.wake_by_ref();
+        }
+    }
 }
 
 pub mod function_instance_state_new {
@@ -572,6 +597,7 @@ pub mod function_instance_state_new {
                 self_instance: send_wrapper::SendWrapper::new(Weak::new()),
 
                 waker: None,
+                preempted: false,
                 progress_tracker: send_wrapper::SendWrapper::new(Rc::new(RefCell::new(FunctionProgressTracker::Init))),
                 runtime_services,
 

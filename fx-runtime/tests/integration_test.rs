@@ -1486,6 +1486,38 @@ async fn concurrent_requests_on_one_instance_are_not_serialized() {
     assert!(started_at.elapsed() < Duration::from_secs(6), "4 requests sleeping 3s on one instance took {:?}, which means they were serialized", started_at.elapsed());
 }
 
+#[tokio::test]
+async fn streaming_request_body_does_not_hang() {
+    let client = init_fx_server().await;
+
+    const CHUNKS: usize = 2000;
+    const CHUNK_SIZE: usize = 512;
+
+    let requests = (0..16).map(|worker| {
+        let client = &client;
+        async move {
+            for round in 0..5 {
+                let body = futures::stream::iter((0..CHUNKS).map(|_| {
+                    Ok::<_, std::io::Error>(bytes::Bytes::from_static(&[b'a'; CHUNK_SIZE]))
+                }));
+
+                let response = client
+                    .post("/test/http/body")
+                    .body(reqwest::Body::wrap_stream(body))
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await
+                    .unwrap_or_else(|err| panic!("worker {worker} round {round} failed: {err:?}"));
+
+                assert_eq!(200, response.status().as_u16());
+                assert_eq!(CHUNKS * CHUNK_SIZE, response.text().await.unwrap().len());
+            }
+        }
+    });
+
+    futures::future::join_all(requests).await;
+}
+
 async fn init_fx_server() -> TestClient {
     static TEST_SERVER: OnceLock<TestServer> = OnceLock::new();
 
