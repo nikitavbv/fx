@@ -137,7 +137,7 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
                         world.function_deployments.clone(),
                         world.functions.clone(),
                         message,
-                    ).await,
+                    ),
                     None => {
                         info!("stopping worker thread because local worker message queue was dropped.");
                         return;
@@ -341,7 +341,7 @@ async fn worker_handle_message(
     }
 }
 
-async fn worker_handle_local_message(
+fn worker_handle_local_message(
     function_deployments: Rc<RefCell<HashMap<FunctionDeploymentId, Rc<FunctionDeployment>>>>,
     functions: Rc<RefCell<HashMap<FunctionId, FunctionDeploymentId>>>,
     message: WorkerLocalMessage
@@ -384,14 +384,18 @@ async fn worker_handle_local_message(
             });
         },
         WorkerLocalMessage::FunctionBytesDrop { instance, bytes_resource_id } => {
-            if let Err(err) = instance.bytes_drop(&bytes_resource_id).await {
-                warn!("failed to async drop bytes: {err:?}");
-            }
+            tokio::task::spawn_local(async move {
+                if let Err(err) = instance.bytes_drop(&bytes_resource_id).await {
+                    warn!("failed to async drop bytes: {err:?}");
+                }
+            });
         },
         WorkerLocalMessage::FunctionHttpBodyDrop { instance, resource_id } => {
-            if let Err(err) = instance.http_body_drop(&resource_id).await {
-                warn!("failed to async drop http body: {err:?}");
-            }
+            tokio::task::spawn_local(async move {
+                if let Err(err) = instance.http_body_drop(&resource_id).await {
+                    warn!("failed to async drop http body: {err:?}");
+                }
+            });
         }
     }
 }

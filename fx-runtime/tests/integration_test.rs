@@ -1565,6 +1565,78 @@ async fn completed_background_tasks_do_not_leak_memory() {
 }
 
 #[tokio::test]
+async fn busy_function_body_drop_does_not_block_worker_for_other_functions() {
+    let server = FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx".into()),
+        server: HttpServerConfig { port: ServerPort { value: 8087 } },
+        workers: Some(1),
+        functions_dir: "/tmp/fx/functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9007 }),
+    }).start().unwrap();
+
+    let wasm = fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap();
+    server.deploy_function(
+        FunctionId::new("slow-app"),
+        FunctionConfig::new("/tmp/fx/functions/slow-app.fx.yaml".into())
+            .with_code_inline(wasm.clone())
+            .with_trigger_http(None)
+    ).await.unwrap();
+    server.deploy_function(
+        FunctionId::new("fast-app"),
+        FunctionConfig::new("/tmp/fx/functions/fast-app.fx.yaml".into())
+            .with_code_inline(wasm)
+            .with_trigger_http(Some("fast-app.fx.local".to_owned()))
+    ).await.unwrap();
+
+    let mut stream = reqwest::Client::new()
+        .get("http://127.0.0.1:8087/test/stream/sse")
+        .send()
+        .await
+        .unwrap()
+        .bytes_stream();
+    stream.next().await.expect("expected first sse chunk").unwrap();
+
+    let slow_started = Instant::now();
+    let slow = tokio::spawn(async {
+        reqwest::Client::new()
+            .get("http://127.0.0.1:8087/test/limits/cpu-preemption")
+            .send()
+            .await
+            .unwrap()
+    });
+
+    sleep(Duration::from_millis(50)).await;
+    drop(stream);
+    sleep(Duration::from_millis(20)).await;
+
+    let fast_started = Instant::now();
+    let fast = reqwest::Client::new()
+        .get("http://127.0.0.1:8087/")
+        .header("Host", "fast-app.fx.local")
+        .send()
+        .await
+        .unwrap();
+    let fast_elapsed = fast_started.elapsed();
+    assert_eq!(200, fast.status().as_u16());
+    assert_eq!("hello fx!", fast.text().await.unwrap());
+
+    let slow_response = slow.await.unwrap();
+    let slow_elapsed = slow_started.elapsed();
+    assert_eq!(200, slow_response.status().as_u16());
+    assert!(slow_elapsed >= Duration::from_millis(200), "expected cpu-preemption request to be slow, took {slow_elapsed:?}");
+
+    assert!(
+        fast_elapsed < Duration::from_millis(100),
+        "fast-app request took {fast_elapsed:?} (while slow-app took {slow_elapsed:?}): worker accept loop was blocked by slow-app's body drop"
+    );
+}
+
+#[tokio::test]
 async fn streaming_request_body_does_not_hang() {
     let client = init_fx_server().await;
 
