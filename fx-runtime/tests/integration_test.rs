@@ -1535,6 +1535,36 @@ async fn concurrent_requests_on_one_instance_are_not_serialized() {
 }
 
 #[tokio::test]
+async fn completed_background_tasks_do_not_leak_memory() {
+    let server = FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx".into()),
+        server: HttpServerConfig { port: ServerPort { value: 8086 } },
+        workers: Some(1),
+        functions_dir: "/tmp/fx/functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9006 }),
+    }).start().unwrap();
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+            .with_trigger_http(None)
+            .with_limits(LimitsConfig::new().with_memory_bytes(16 * 1024 * 1024))
+    ).await.unwrap();
+
+    let client = reqwest::Client::new();
+    for i in 0..200 {
+        let response = client.post("http://127.0.0.1:8086/test/tasks/background/complete").send().await.unwrap();
+        assert_eq!(200, response.status().as_u16(), "request {i} failed (likely OOM from leaked background tasks): {:?}", response.text().await.unwrap());
+    }
+}
+
+#[tokio::test]
 async fn streaming_request_body_does_not_hang() {
     let client = init_fx_server().await;
 

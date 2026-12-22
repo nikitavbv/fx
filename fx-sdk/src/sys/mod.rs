@@ -144,11 +144,19 @@ pub extern "C" fn _fx_background_task_poll(resource_id: u64) -> u64 {
 
     let result = task_future.poll_unpin(&mut context);
 
-    RESOURCE_SET.with_borrow_mut(|resources| resources.background_tasks.reattach(resource_id.into(), task_future));
-
     match result {
-        Poll::Pending => 1,
-        Poll::Ready(()) => 0,
+        Poll::Pending => {
+            RESOURCE_SET.with_borrow_mut(|resources| resources.background_tasks.reattach(resource_id.into(), task_future));
+            1
+        },
+        Poll::Ready(()) => {
+            let completed_future = RESOURCE_SET.with_borrow_mut(|resources| {
+                resources.background_tasks.reattach(resource_id.into(), task_future);
+                resources.background_tasks.remove(resource_id.into())
+            });
+            drop(completed_future);
+            0
+        },
     }
 }
 

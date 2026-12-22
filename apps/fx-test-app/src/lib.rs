@@ -119,6 +119,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/kv/pubsub/publish", post(kv_pubsub_publish))
             .route("/test/tasks/background/start", post(kv_tasks_background_start))
             .route("/test/tasks/background/status", get(kv_tasks_background_status))
+            .route("/test/tasks/background/complete", post(tasks_background_complete))
             .route("/test/limits/memory", get(test_limits_memory))
             .route("/test/limits/cpu-preemption", get(test_cpu_preemption))
             .route("/test/sql/migrations-batch", get(test_sql_migrations_batch))
@@ -760,6 +761,15 @@ async fn kv_tasks_background_status() -> (StatusCode, &'static str) {
         Some(_) => (StatusCode::OK, "done."),
         None => (StatusCode::NOT_FOUND, "not done yet.")
     }
+}
+
+async fn tasks_background_complete() -> &'static str {
+    let data = [0u8; 128 * 1024];
+    tasks::run_in_background(async move {
+        std::hint::black_box(&data);
+    });
+
+    "ok.\n"
 }
 
 async fn test_limits_memory() -> String {
