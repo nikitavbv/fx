@@ -1450,6 +1450,54 @@ async fn client_disconnect_cancels_the_outgoing_fetch() {
 }
 
 #[tokio::test]
+async fn client_disconnect_before_response_cancels_the_outgoing_fetch() {
+    let client = init_fx_server().await;
+    let request_id = "client_disconnect_before_response_cancels_the_outgoing_fetch";
+    let url = "fxruntime.com/test/delay/10";
+
+    let request = tokio::spawn({
+        let request = client.get("/test/fetch/delay/10")
+            .header("x-request-id", request_id)
+            .send();
+        async move { let _ = request.await; }
+    });
+
+    let mut started = false;
+    for _ in 0..100 {
+        let body = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+        if body.contains(url) {
+            started = true;
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started, "expected the outgoing fetch to start");
+
+    request.abort();
+    let _ = request.await;
+
+    let mut cancelled = false;
+    let mut last_network = String::new();
+    let mut last_requests = String::new();
+    for _ in 0..100 {
+        last_network = client.introspection_get("/fragments/functions/test-app/network").send().await.unwrap().text().await.unwrap();
+        last_requests = client.introspection_get("/fragments/functions/test-app/requests").send().await.unwrap().text().await.unwrap();
+
+        if !last_network.contains(url) && !last_requests.contains(request_id) {
+            cancelled = true;
+            break;
+        }
+
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(
+        cancelled,
+        "expected the outgoing fetch and in-flight request to be cancelled after client disconnect\nnetwork:\n{last_network}\nrequests:\n{last_requests}"
+    );
+}
+
+#[tokio::test]
 async fn concurrent_requests_on_one_instance_are_not_serialized() {
     let server = FxServer::new(ServerConfig {
         config_path: Some("/tmp/fx".into()),

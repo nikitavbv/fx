@@ -76,6 +76,7 @@ impl FunctionDeployment {
             "fx_bytes_move" => super::abi::fx_bytes_move_handler;
             "fx_unit_future_poll" => super::abi::fx_unit_future_poll;
             "fx_fetch_result_future_poll" => super::abi::fx_fetch_result_future_poll;
+            "fx_fetch_result_future_drop" => super::abi::fx_fetch_result_future_drop;
             "fx_fetch_result_serialize" => super::abi::fx_fetch_result_serialize;
             "fx_http_body_poll_frame" => super::abi::fx_http_body_poll_frame;
             "fx_http_body_drop" => super::abi::fx_http_body_drop;

@@ -75,17 +75,13 @@ impl Drop for FunctionResponseFuture {
             return;
         }
 
-        let Some(request_id) = self.request_id.as_ref() else {
-            return;
-        };
-
-        if self.management_tx.send(ManagementMessage::RequestEvent(RequestEventMessage {
-            request_id: request_id.clone(),
-            function_id: self.function_id.clone(),
-            event: RequestEvent::Aborted,
-        })).is_err() {
-            tracing::warn!("failed to send request aborted event to management thread.");
-        }
+        let instance = self.instance.clone();
+        let resource_id = self.resource_id.clone();
+        tokio::task::spawn_local(async move {
+            if let Err(err) = instance.function_response_drop(&resource_id).await {
+                tracing::warn!("failed to async drop function response: {err:?}");
+            }
+        });
     }
 }
 
@@ -180,9 +176,9 @@ impl Future for FunctionResponseFuture {
                 Poll::Pending
             },
             Poll::Ready(Poll::Ready(Err(err))) => {
-                self.completed = true;
                 if err == FunctionResponsePollError::FunctionPanicked || err == FunctionResponsePollError::FunctionCrashed {
                     *self.instance.has_panicked.borrow_mut() = true;
+                    self.completed = true;
                 }
                 Poll::Ready(Err(err))
             },

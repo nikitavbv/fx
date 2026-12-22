@@ -128,6 +128,14 @@ pub extern "C" fn _fx_http_body_drop(resource_id: u64) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn _fx_function_response_drop(resource_id: u64) {
+    let future = RESOURCE_SET.with_borrow_mut(|resources| {
+        resources.function_response_futures.remove(resource_id.into())
+    });
+    drop(future);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn _fx_background_task_poll(resource_id: u64) -> u64 {
     use std::task::{Context, Waker};
     let mut context = Context::from_waker(Waker::noop());
@@ -153,11 +161,20 @@ pub extern "C" fn _fx_function_response_poll(resource_id: u64) -> u64 {
     let result = response_future.poll_unpin(&mut context);
 
     let result = match result {
-        Poll::Pending => FunctionResponsePollResult {
-            tag: 1,
-            ..Default::default()
+        Poll::Pending => {
+            RESOURCE_SET.with_borrow_mut(|resources| resources.function_response_futures.reattach(resource_id.into(), response_future));
+            FunctionResponsePollResult {
+                tag: 1,
+                ..Default::default()
+            }
         },
         Poll::Ready(response) => {
+            let completed_future = RESOURCE_SET.with_borrow_mut(|resources| {
+                resources.function_response_futures.reattach(resource_id.into(), response_future);
+                resources.function_response_futures.remove(resource_id.into())
+            });
+            drop(completed_future);
+
             let mut message = capnp::message::Builder::new_default();
             let mut resource = message.init_root::<abi_http_capnp::http_response::Builder>();
             match response.0 {
@@ -190,8 +207,6 @@ pub extern "C" fn _fx_function_response_poll(resource_id: u64) -> u64 {
         }
     };
 
-    RESOURCE_SET.with_borrow_mut(|resources| resources.function_response_futures.reattach(resource_id.into(), response_future));
-
     unsafe {
         std::ptr::addr_of_mut!(FUNCTION_RESPONSE_POLL_RESULT).write(result);
     }
@@ -217,6 +232,7 @@ unsafe extern "C" {
     pub(crate) fn fx_bytes_move(resource_id: u64, ptr: u64) -> u64;
     pub(crate) fn fx_unit_future_poll(resource_id: u64, result_addr: u64) -> u64;
     pub(crate) fn fx_fetch_result_future_poll(resource_id: u64, result_addr: u64) -> u64;
+    pub(crate) fn fx_fetch_result_future_drop(resource_id: u64);
     pub(crate) fn fx_fetch_result_serialize(resource_id: u64, result_addr: u64) -> u64;
     pub(crate) fn fx_http_body_poll_frame(resource_id: u64, result_addr: u64) -> u64;
     pub(crate) fn fx_http_body_drop(resource_id: u64);

@@ -384,6 +384,7 @@ pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, Funct
         match future.future.poll_unpin(&mut cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(result) => {
+                future.completed = true;
                 std::mem::drop(match resource_table.remove(resource_id.into()) {
                     Some(v) => v,
                     None => {
@@ -416,6 +417,10 @@ pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, Funct
     *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
 
     result
+}
+
+pub(super) fn fx_fetch_result_future_drop(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64) {
+    let _ = caller.data_mut().resource_set.fetch_result_futures.remove(resource_id.into());
 }
 
 pub(super) fn fx_fetch_result_serialize(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64, result_addr: u64) -> u64 {
@@ -901,6 +906,10 @@ pub(super) fn fx_fetch_handler(
         uri: request_uri_for_log,
         started_at: Instant::now(),
         progress: SendWrapper::new(progress),
+        management,
+        function_id,
+        fetch_request_id,
+        completed: false,
     });
 
     *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;

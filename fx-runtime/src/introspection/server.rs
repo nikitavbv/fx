@@ -279,7 +279,6 @@ async fn function_requests_rows(
                 None => "-".to_owned(),
             };
             let poll_state_age = request.poll_state_changed_at.map(|changed_at| now - changed_at);
-            let aborted_age = request.aborted_at.map(|aborted_at| now - aborted_at);
             let wakes = match (request.last_wake_at, &request.last_woken_resource) {
                 (Some(at), Some(resource)) => format!("{} · {resource} for {}", request.wakes, format_age(now - at)),
                 _ => format!("{}", request.wakes),
@@ -288,7 +287,7 @@ async fn function_requests_rows(
             view! {
                 <tr>
                     <td class="mono">{request.request_id}</td>
-                    <td>{format_request_stage(request.stage)}<span class="empty-state">" for "</span>{format_age(stage_age)}{aborted_age.map(|age| view! { <span class="empty-state">" · aborted for "</span>{format_age(age)} })}</td>
+                    <td>{format_request_stage(request.stage)}<span class="empty-state">" for "</span>{format_age(stage_age)}</td>
                     <td>{poll_state}{poll_state_age.map(|age| view! { <span class="empty-state">" for "</span>{format_age(age)} })}</td>
                     <td>{wakes}</td>
                     <td class="number">{format_age(age)}</td>

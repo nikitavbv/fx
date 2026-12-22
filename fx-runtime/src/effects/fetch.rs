@@ -60,6 +60,18 @@ pub(crate) struct FetchResultFuture {
     pub(crate) uri: Result<http::Uri, FetchResultError>,
     pub(crate) started_at: Instant,
     pub(crate) progress: SendWrapper<Rc<RefCell<FetchProgress>>>,
+    pub(crate) management: flume::Sender<ManagementMessage>,
+    pub(crate) function_id: FunctionId,
+    pub(crate) fetch_request_id: String,
+    pub(crate) completed: bool,
+}
+
+impl Drop for FetchResultFuture {
+    fn drop(&mut self) {
+        if !self.completed {
+            fetch_finished(&self.management, &self.function_id, &self.fetch_request_id);
+        }
+    }
 }
 
 #[derive(Debug)]

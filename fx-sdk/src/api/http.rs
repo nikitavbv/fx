@@ -31,6 +31,7 @@ use {
         BytesResource,
         fx_fetch,
         fx_fetch_result_future_poll,
+        fx_fetch_result_future_drop,
         fx_fetch_result_serialize,
         fx_bytes_move,
         fx_http_body_poll_frame,
@@ -470,6 +471,12 @@ pub async fn fetch(mut request: HttpRequest) -> Result<HttpResponse, FetchError>
 }
 
 struct FetchResultFuture(u64);
+
+impl Drop for FetchResultFuture {
+    fn drop(&mut self) {
+        unsafe { fx_fetch_result_future_drop(self.0) };
+    }
+}
 
 impl Future for FetchResultFuture {
     type Output = Result<HttpResponse, FetchError>;

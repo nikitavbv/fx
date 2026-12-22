@@ -41,6 +41,7 @@ pub(crate) struct FunctionInstance {
     fn_bytes_drop: wasmtime::TypedFunc<u64, ()>,
     fn_background_task_poll: wasmtime::TypedFunc<u64, u64>,
     fn_function_response_poll: wasmtime::TypedFunc<u64, u64>,
+    fn_function_response_drop: wasmtime::TypedFunc<u64, ()>,
     // triggers:
     fn_handler: wasmtime::TypedFunc<u64, u64>,
 }
@@ -89,6 +90,8 @@ impl FunctionInstance {
             .map_err(|_| FunctionInstanceInitError::MissingExport)?;
         let fn_function_response_poll = instance.get_typed_func(store.as_context_mut(), "_fx_function_response_poll")
             .map_err(|_| FunctionInstanceInitError::MissingExport)?;
+        let fn_function_response_drop = instance.get_typed_func(store.as_context_mut(), "_fx_function_response_drop")
+            .map_err(|_| FunctionInstanceInitError::MissingExport)?;
 
         let fn_handler = instance.get_typed_func(store.as_context_mut(), "__fx_handler")
             .map_err(|_| FunctionInstanceInitError::MissingExport)?;
@@ -112,6 +115,7 @@ impl FunctionInstance {
             fn_bytes_drop,
             fn_background_task_poll,
             fn_function_response_poll,
+            fn_function_response_drop,
             fn_handler,
         });
 
@@ -128,6 +132,11 @@ impl FunctionInstance {
     pub(crate) async fn bytes_drop(&self, resource_id: &FunctionResourceId) -> Result<(), WasmFunctionCallError> {
         let mut store = self.store.lock().await;
         self.fn_bytes_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(WasmFunctionCallError::from)
+    }
+
+    pub(crate) async fn function_response_drop(&self, resource_id: &FunctionResourceId) -> Result<(), WasmFunctionCallError> {
+        let mut store = self.store.lock().await;
+        self.fn_function_response_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(WasmFunctionCallError::from)
     }
 }
 

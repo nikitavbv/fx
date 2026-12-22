@@ -120,16 +120,17 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
             })).is_err() {
                 warn!("failed to send request started event to management thread.");
             }
+            let tracker = RequestTracker::new(
+                management_tx.clone(),
+                request_id.clone(),
+                target_function.clone(),
+            );
 
             if header.uri.path().starts_with(HTTP_PATH_NAMESPACE_INTERNAL) {
                 let mut response = Response::new(HttpBody::for_bytes(Bytes::from("not found.\n".as_bytes())));
                 *response.status_mut() = StatusCode::NOT_FOUND;
 
-                let response = response.map(|body| body.tracked(
-                    management_tx.clone(),
-                    request_id.clone(),
-                    target_function.clone(),
-                ));
+                let response = response.map(|body| body.with_tracker(tracker));
 
                 return Ok(response);
             }
@@ -190,11 +191,7 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
                 response.headers_mut().insert(HEADER_REQUEST_ID, request_id);
             }
 
-            let response = response.map(|body| body.tracked(
-                management_tx.clone(),
-                request_id.clone(),
-                target_function,
-            ));
+            let response = response.map(|body| body.with_tracker(tracker));
 
             let invoked_event = FunctionInvokedMessage {
                 request_id,
@@ -271,6 +268,10 @@ pub(crate) struct RequestTracker {
 }
 
 impl RequestTracker {
+    fn new(management_tx: flume::Sender<ManagementMessage>, request_id: String, function_id: FunctionId) -> Self {
+        Self { management_tx, request_id, function_id, finished: false }
+    }
+
     fn finish(&mut self) {
         if !self.finished {
             self.finished = true;
@@ -295,8 +296,8 @@ impl HttpBody {
         Self::for_stream(futures::stream::once(async { Ok(bytes) }).boxed())
     }
 
-    pub fn tracked(mut self, management_tx: flume::Sender<ManagementMessage>, request_id: String, function_id: FunctionId) -> Self {
-        self.tracker = Some(RequestTracker { management_tx, request_id, function_id, finished: false });
+    pub fn with_tracker(mut self, tracker: RequestTracker) -> Self {
+        self.tracker = Some(tracker);
         self
     }
 
