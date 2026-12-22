@@ -5,11 +5,10 @@ use {
     futures_intrusive::sync::LocalMutex,
     futures::{FutureExt, future::LocalBoxFuture},
     wasmtime::{AsContextMut, AsContext},
-    zerocopy::FromBytes,
     send_wrapper::SendWrapper,
     fx_types::{abi::{FunctionHttpBodyFramePollResult, FunctionResponsePollResult}, capnp, abi_http_capnp},
     crate::{
-        function::resource::FunctionStreamResourceId,
+        function::{abi::function_memory::FunctionMemory, resource::FunctionStreamResourceId},
         effects::{
             logs::LogMessageEvent,
             metrics::FunctionMetricsState,
@@ -227,16 +226,17 @@ pub(crate) mod http_body_frame_poll {
             store.data_mut().current_request_id = request_id;
 
             let async_operation_addr = self.fn_http_body_frame_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
-                .map(|v| v as usize)
                 .map_err(WasmFunctionCallError::from);
             let async_operation_addr = match async_operation_addr {
                 Ok(v) => v,
                 Err(err) => return Poll::Ready(Err(HttpBodyFramePollError::from(err))),
             };
 
-            let poll_result = FunctionHttpBodyFramePollResult::read_from_bytes(
-                &self.memory.data(store.as_context())[async_operation_addr..async_operation_addr+std::mem::size_of::<FunctionHttpBodyFramePollResult>()]
-            ).map_err(|err| {
+            let memory = FunctionMemory::new(self.memory.clone());
+            let context = store.as_context();
+            let memory_view = memory.view(&context);
+
+            let poll_result = memory_view.read::<FunctionHttpBodyFramePollResult>(async_operation_addr).map_err(|err| {
                 warn!("failed to read FunctionHttpBodyFramePollResult: {err:?}");
                 HttpBodyFramePollError::AbiError
             });
@@ -253,9 +253,10 @@ pub(crate) mod http_body_frame_poll {
                 },
                 0 => Poll::Ready(Ok(None)),
                 1 => Poll::Ready(Ok(Some({
-                    let addr = poll_result.frame_bytes_addr as usize;
-                    let len = poll_result.frame_bytes_len as usize;
-                    let slice = &self.memory.data(store.as_context())[addr..addr+len];
+                    let slice = match memory_view.slice(poll_result.frame_bytes_addr, poll_result.frame_bytes_len) {
+                        Ok(slice) => slice,
+                        Err(_) => return Poll::Ready(Err(HttpBodyFramePollError::AbiError)),
+                    };
                     FunctionFrame {
                         local_worker: store.data().runtime_services.local_worker.clone(),
 
@@ -272,7 +273,7 @@ pub(crate) mod http_body_frame_poll {
                         resource_id: poll_result.frame_bytes_resource_id.into(),
 
                         ptr: send_wrapper::SendWrapper::new(slice.as_ptr()),
-                        len,
+                        len: poll_result.frame_bytes_len as usize,
                     }
                 }))),
                 _other => Poll::Ready(Err(HttpBodyFramePollError::AbiError)),
@@ -441,18 +442,20 @@ pub(crate) mod function_response_poll {
             *progress.borrow_mut() = FunctionResponsePollProgress::FunctionResponsePollCalled;
 
             let async_operation_addr = match result {
-                Ok(v) => v as usize,
+                Ok(v) => v,
                 Err(err) => return Poll::Ready(Err(err)),
             };
 
-            let poll_result = FunctionResponsePollResult::read_from_bytes(
-                &self.memory.data(store.as_context())[async_operation_addr..async_operation_addr+std::mem::size_of::<FunctionResponsePollResult>()]
-            ).map_err(|err| {
+            let memory = FunctionMemory::new(self.memory.clone());
+            let context = store.as_context();
+            let memory_view = memory.view(&context);
+
+            let result = memory_view.read::<FunctionResponsePollResult>(async_operation_addr).map_err(|err| {
                 warn!("failed to read AsyncResourcePollResult when polling function response: {err:?}");
                 FunctionResponsePollError::AbiError
             });
 
-            let result = match poll_result {
+            let result = match result {
                 Ok(v) => v,
                 Err(err) => return Poll::Ready(Err(err)),
             };
@@ -463,11 +466,11 @@ pub(crate) mod function_response_poll {
                     Poll::Pending
                 },
                 0 => Poll::Ready({
-                    let addr = result.response_bytes_addr as usize;
-                    let len = result.response_bytes_len as usize;
-
                     let (body, status, headers) = {
-                        let mut slice = &self.memory.data(store.as_context())[addr..addr+len];
+                        let mut slice = match memory_view.slice(result.response_bytes_addr, result.response_bytes_len) {
+                            Ok(slice) => slice,
+                            Err(_) => return Poll::Ready(Err(FunctionResponsePollError::AbiError)),
+                        };
 
                         let message_reader = capnp::serialize::read_message_from_flat_slice(&mut slice, capnp::message::ReaderOptions::default())
                             .map_err(|_| FunctionResponsePollError::FailedToDeserialize)?;

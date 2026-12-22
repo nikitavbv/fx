@@ -1668,6 +1668,17 @@ async fn streaming_request_body_does_not_hang() {
     futures::future::join_all(requests).await;
 }
 
+
+#[tokio::test]
+async fn broken_syscalls_out_of_bounds_poll_result_does_not_panic_runtime() {
+    let client = init_fx_server().await;
+
+    let response = client.get("/").header("Host", "broken-syscalls.fx.local").timeout(Duration::from_secs(10)).send().await
+        .expect("runtime should not panic on broken guest syscall results");
+
+    assert_eq!(502, response.status().as_u16(), "expected a 502 error response, got {}", response.status());
+}
+
 async fn init_fx_server() -> TestClient {
     static TEST_SERVER: OnceLock<TestServer> = OnceLock::new();
 
@@ -1808,6 +1819,13 @@ async fn init_fx_server() -> TestClient {
                             .with_trigger_http(Some("limit-memory.fx.local".to_owned()))
                             .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
                             .with_limits(LimitsConfig::new().with_memory_bytes(128 * 1024 * 1024))
+                    ).await;
+
+                    server.deploy_function(
+                        FunctionId::new("test-app-broken-syscalls"),
+                        FunctionConfig::new("/tmp/fx/functions/test-app-broken-syscalls.fx.yaml".into())
+                            .with_trigger_http(Some("broken-syscalls.fx.local".to_owned()))
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_broken_syscalls.wasm").unwrap())
                     ).await;
 
                     server.deploy_function(

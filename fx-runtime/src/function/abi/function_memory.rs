@@ -8,11 +8,15 @@ pub(crate) struct FunctionMemory {
 }
 
 impl FunctionMemory {
+    pub(crate) fn new(memory: wasmtime::Memory) -> Self {
+        Self { memory }
+    }
+
     pub(crate) fn from_caller(caller: &mut wasmtime::Caller<'_, FunctionInstanceState>) -> Result<Self, FunctionMemoryError> {
         caller.get_export("memory")
             .ok_or(FunctionMemoryError::MemoryNotFound)
             .and_then(|v| v.into_memory().ok_or(FunctionMemoryError::MemoryNotMemory))
-            .map(|memory| Self { memory })
+            .map(Self::new)
     }
 
     pub(crate) fn view<'a>(&'a self, context: &'a wasmtime::StoreContext<'_, FunctionInstanceState>) -> FunctionMemoryView<'a> {
@@ -34,9 +38,20 @@ pub(crate) struct FunctionMemoryView<'a> {
 
 impl<'a> FunctionMemoryView<'a> {
     pub(crate) fn slice(&self, ptr: u64, len: u64) -> Result<&[u8], FunctionMemoryAccessError> {
-        let ptr = ptr as usize;
-        let len = len as usize;
-        self.view.get(ptr..ptr+len).ok_or(FunctionMemoryAccessError::OutOfBounds)
+        let ptr = usize::try_from(ptr).map_err(|_| FunctionMemoryAccessError::OutOfBounds)?;
+        let len = usize::try_from(len).map_err(|_| FunctionMemoryAccessError::OutOfBounds)?;
+        let end = ptr.checked_add(len).ok_or(FunctionMemoryAccessError::OutOfBounds)?;
+        self.view.get(ptr..end).ok_or(FunctionMemoryAccessError::OutOfBounds)
+    }
+
+    pub(crate) fn read<T>(&self, addr: u64) -> Result<T, FunctionMemoryAccessError>
+    where
+        T: zerocopy::FromBytes + zerocopy::KnownLayout + zerocopy::Immutable,
+    {
+        let addr = usize::try_from(addr).map_err(|_| FunctionMemoryAccessError::OutOfBounds)?;
+        let end = addr.checked_add(std::mem::size_of::<T>()).ok_or(FunctionMemoryAccessError::OutOfBounds)?;
+        let bytes = self.view.get(addr..end).ok_or(FunctionMemoryAccessError::OutOfBounds)?;
+        T::read_from_bytes(bytes).map_err(|_| FunctionMemoryAccessError::OutOfBounds)
     }
 }
 
@@ -46,15 +61,17 @@ pub(crate) struct FunctionMemoryViewMut<'a> {
 
 impl<'a> FunctionMemoryViewMut<'a> {
     pub(crate) fn slice_mut(&mut self, ptr: u64, len: u64) -> Result<&mut [u8], FunctionMemoryAccessError> {
-        let ptr = ptr as usize;
-        let len = len as usize;
-        self.view.get_mut(ptr..ptr+len).ok_or(FunctionMemoryAccessError::OutOfBounds)
+        let ptr = usize::try_from(ptr).map_err(|_| FunctionMemoryAccessError::OutOfBounds)?;
+        let len = usize::try_from(len).map_err(|_| FunctionMemoryAccessError::OutOfBounds)?;
+        let end = ptr.checked_add(len).ok_or(FunctionMemoryAccessError::OutOfBounds)?;
+        self.view.get_mut(ptr..end).ok_or(FunctionMemoryAccessError::OutOfBounds)
     }
 
     pub(crate) fn copy_from_slice(&mut self, ptr: u64, len: u64, copy_from: &[u8]) -> Result<(), FunctionMemoryAccessError> {
-        let ptr = ptr as usize;
-        let len = len as usize;
-        self.view.get_mut(ptr..ptr+len).ok_or(FunctionMemoryAccessError::OutOfBounds)?.copy_from_slice(copy_from);
+        let ptr = usize::try_from(ptr).map_err(|_| FunctionMemoryAccessError::OutOfBounds)?;
+        let len = usize::try_from(len).map_err(|_| FunctionMemoryAccessError::OutOfBounds)?;
+        let end = ptr.checked_add(len).ok_or(FunctionMemoryAccessError::OutOfBounds)?;
+        self.view.get_mut(ptr..end).ok_or(FunctionMemoryAccessError::OutOfBounds)?.copy_from_slice(copy_from);
         Ok(())
     }
 
