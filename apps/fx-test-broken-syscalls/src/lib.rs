@@ -9,6 +9,9 @@ pub extern "C" fn _fx_function_response_poll(_resource_id: u64) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn _fx_function_response_drop(_resource_id: u64) {}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn _fx_http_body_frame_poll(_resource_id: u64) -> u64 {
     0xFFFF_FFFF
 }
