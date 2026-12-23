@@ -59,10 +59,6 @@ impl<K, V> ResourceTable<K, V> {
         self.map.get(key.into())
     }
 
-    pub fn get_mut(&mut self, key: K) -> Option<&mut V> where K: Into<slotmap::DefaultKey> {
-        self.map.get_mut(key.into())
-    }
-
     pub fn remove(&mut self, key: K) -> Option<V> where K: Into<slotmap::DefaultKey> {
         self.map.remove(key.into())
     }

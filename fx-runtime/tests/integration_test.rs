@@ -1637,6 +1637,60 @@ async fn busy_function_body_drop_does_not_block_worker_for_other_functions() {
 }
 
 #[tokio::test]
+async fn client_disconnect_mid_execution_does_not_corrupt_instance() {
+    let server = FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx".into()),
+        server: HttpServerConfig { port: ServerPort { value: 8088 } },
+        workers: Some(1),
+        functions_dir: "/tmp/fx/functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9008 }),
+    }).start().unwrap();
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+            .with_trigger_http(None)
+    ).await.unwrap();
+
+    let in_flight = tokio::spawn(async {
+        reqwest::Client::new()
+            .get("http://127.0.0.1:8088/test/sleep")
+            .send()
+            .await
+            .unwrap()
+    });
+    sleep(Duration::from_millis(20)).await;
+
+    let request = tokio::spawn(async {
+        let _ = reqwest::Client::new()
+            .get("http://127.0.0.1:8088/test/limits/cpu-with-lock")
+            .send()
+            .await;
+    });
+
+    sleep(Duration::from_millis(50)).await;
+    request.abort();
+    let _ = request.await;
+    sleep(Duration::from_millis(50)).await;
+
+    let response = reqwest::Client::new()
+        .get("http://127.0.0.1:8088/test/limits/cpu-with-lock")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, response.status().as_u16(), "instance was corrupted by earlier mid-execution disconnect: {:?}", response.text().await.unwrap());
+
+    let in_flight_response = in_flight.await.unwrap();
+    assert_eq!(200, in_flight_response.status().as_u16(), "concurrent in-flight request failed after another client disconnected: {:?}", in_flight_response.text().await.unwrap());
+}
+
+#[tokio::test]
 async fn streaming_request_body_does_not_hang() {
     let client = init_fx_server().await;
 

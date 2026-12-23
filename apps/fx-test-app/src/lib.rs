@@ -122,6 +122,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/tasks/background/complete", post(tasks_background_complete))
             .route("/test/limits/memory", get(test_limits_memory))
             .route("/test/limits/cpu-preemption", get(test_cpu_preemption))
+            .route("/test/limits/cpu-with-lock", get(test_cpu_with_lock))
             .route("/test/sql/migrations-batch", get(test_sql_migrations_batch))
             .route("/_fx/cron", get(handle_cron))
             .route("/_fx/cron/custom-endpoint-for-task", get(handle_cron_custom_endpoint_for_task))
@@ -789,6 +790,23 @@ async fn test_cpu_preemption() -> String {
     }
 
     format!("result: {}", BASE64_STANDARD.encode(data))
+}
+
+static CPU_LOCK_STATE: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+async fn test_cpu_with_lock() -> String {
+    let mut data = CPU_LOCK_STATE.lock().unwrap();
+    if data.is_empty() {
+        *data = fx::random(1024).unwrap();
+    }
+
+    for _ in 0..500_000 {
+        let mut hasher = Sha256::new();
+        hasher.update(&*data);
+        *data = hasher.finalize().to_vec();
+    }
+
+    format!("result: {}", BASE64_STANDARD.encode(&*data))
 }
 
 async fn test_sql_migrations_batch() -> &'static str {

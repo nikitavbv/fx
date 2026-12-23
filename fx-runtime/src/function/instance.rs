@@ -1,5 +1,5 @@
 use {
-    std::{collections::HashMap, task::{Poll, Waker}, cell::RefCell, rc::{Rc, Weak}, time::Duration},
+    std::{collections::HashMap, task::{Poll, Waker}, cell::{Cell, RefCell}, rc::{Rc, Weak}, time::Duration},
     tracing::{error, warn},
     thiserror::Error,
     futures_intrusive::sync::LocalMutex,
@@ -123,19 +123,24 @@ impl FunctionInstance {
         Ok(instance)
     }
 
+    fn handle_call_error(&self, err: wasmtime::Error) -> WasmFunctionCallError {
+        *self.has_panicked.borrow_mut() = true;
+        WasmFunctionCallError::from(err)
+    }
+
     pub(crate) async fn http_body_drop(&self, resource_id: &FunctionStreamResourceId) -> Result<(), WasmFunctionCallError> {
         let mut store = self.store.lock().await;
-        self.fn_http_body_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(WasmFunctionCallError::from)
+        self.fn_http_body_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(|err| self.handle_call_error(err))
     }
 
     pub(crate) async fn bytes_drop(&self, resource_id: &FunctionResourceId) -> Result<(), WasmFunctionCallError> {
         let mut store = self.store.lock().await;
-        self.fn_bytes_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(WasmFunctionCallError::from)
+        self.fn_bytes_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(|err| self.handle_call_error(err))
     }
 
     pub(crate) async fn function_response_drop(&self, resource_id: &FunctionResourceId) -> Result<(), WasmFunctionCallError> {
         let mut store = self.store.lock().await;
-        self.fn_function_response_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(WasmFunctionCallError::from)
+        self.fn_function_response_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(|err| self.handle_call_error(err))
     }
 }
 
@@ -213,7 +218,15 @@ pub(crate) mod http_body_frame_poll {
     }
 
     impl FunctionInstance {
-        pub(crate) async fn http_body_frame_poll(&self, resource_id: &FunctionStreamResourceId, waker: Waker, request_id: Option<String>) -> Poll<Result<Option<FunctionFrame>, HttpBodyFramePollError>> {
+        pub(crate) fn http_body_frame_poll(self: &Rc<Self>, resource_id: &FunctionStreamResourceId, waker: Waker, request_id: Option<String>) -> impl Future<Output = Poll<Result<Option<FunctionFrame>, HttpBodyFramePollError>>> + 'static {
+            let instance = self.clone();
+            let resource_id = resource_id.clone();
+            UncancellableWasmCall::new(move |started, _cancelled| async move {
+                instance.http_body_frame_poll_inner(&resource_id, waker, request_id, &started).await
+            }.boxed_local())
+        }
+
+        async fn http_body_frame_poll_inner(&self, resource_id: &FunctionStreamResourceId, waker: Waker, request_id: Option<String>, started: &Cell<bool>) -> Poll<Result<Option<FunctionFrame>, HttpBodyFramePollError>> {
             let mut store = tokio::select! {
                 store = self.store.lock() => store,
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
@@ -225,8 +238,9 @@ pub(crate) mod http_body_frame_poll {
             store.data_mut().preempted = false;
             store.data_mut().current_request_id = request_id;
 
+            started.set(true);
             let async_operation_addr = self.fn_http_body_frame_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
-                .map_err(WasmFunctionCallError::from);
+                .map_err(|err| self.handle_call_error(err));
             let async_operation_addr = match async_operation_addr {
                 Ok(v) => v,
                 Err(err) => return Poll::Ready(Err(HttpBodyFramePollError::from(err))),
@@ -306,20 +320,34 @@ pub(crate) mod invoke_http_trigger {
     }
 
     impl FunctionInstance {
-        pub(crate) async fn invoke_http_trigger(&self, resource_id: &FetchRequestHeaderResourceKey) -> Result<FunctionResourceId, InvokeError> {
-            let mut store = tokio::select! {
-                store = self.store.lock() => store,
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                    error!("invoke_http_trigger: timeout when acquiring store lock");
-                    return Err(InvokeError::Busy);
-                },
-            };
-            store.set_epoch_deadline(SCHEDULING_YIELD_INTERVALS);
-            Ok(FunctionResourceId::new(
-                self.fn_handler.call_async(store.as_context_mut(), resource_id.into()).await
-                    .map_err(WasmFunctionCallError::from)
-                    .map_err(InvokeError::from)? as u64)
-            )
+        pub(crate) fn invoke_http_trigger(self: &Rc<Self>, resource_id: &FetchRequestHeaderResourceKey) -> impl Future<Output = Result<FunctionResourceId, InvokeError>> + 'static {
+            let instance = self.clone();
+            let resource_id = resource_id.clone();
+
+            UncancellableWasmCall::new(move |started, cancelled| async move {
+                let mut store = tokio::select! {
+                    store = instance.store.lock() => store,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                        error!("invoke_http_trigger: timeout when acquiring store lock");
+                        return Err(InvokeError::Busy);
+                    },
+                };
+                store.set_epoch_deadline(SCHEDULING_YIELD_INTERVALS);
+                started.set(true);
+                let result = instance.fn_handler.call_async(store.as_context_mut(), (&resource_id).into()).await
+                    .map_err(|err| instance.handle_call_error(err))
+                    .map_err(InvokeError::from)
+                    .map(|v| FunctionResourceId::new(v as u64));
+                drop(store);
+
+                if cancelled.get() && let Ok(response_resource_id) = &result {
+                    if let Err(err) = instance.function_response_drop(response_resource_id).await {
+                        warn!("failed to drop orphaned function response after cancelled invoke: {err:?}");
+                    }
+                }
+
+                result
+            }.boxed_local())
         }
     }
 }
@@ -353,7 +381,7 @@ pub(crate) mod background_task_poll {
             store.data_mut().preempted = false;
             store.data_mut().current_request_id = None;
             let result = self.fn_background_task_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
-                .map_err(WasmFunctionCallError::from)
+                .map_err(|err| self.handle_call_error(err))
                 .map_err(BackgroundTaskPollError::from)
                 .and_then(|v| match v {
                     1 => Ok(Poll::Pending),
@@ -414,12 +442,27 @@ pub(crate) mod function_response_poll {
     }
 
     impl FunctionInstance {
-        pub(crate) async fn function_response_poll(
+        pub(crate) fn function_response_poll(
+            self: &Rc<Self>,
+            resource_id: &FunctionResourceId,
+            waker: Waker,
+            progress: Rc<RefCell<FunctionResponsePollProgress>>,
+            request_id: Option<String>,
+        ) -> impl Future<Output = Poll<Result<http::Response<HttpBody>, FunctionResponsePollError>>> + 'static {
+            let instance = self.clone();
+            let resource_id = resource_id.clone();
+            UncancellableWasmCall::new(move |started, _cancelled| async move {
+                instance.function_response_poll_inner(&resource_id, waker, progress, request_id, &started).await
+            }.boxed_local())
+        }
+
+        async fn function_response_poll_inner(
             &self,
             resource_id: &FunctionResourceId,
             waker: Waker,
             progress: Rc<RefCell<FunctionResponsePollProgress>>,
             request_id: Option<String>,
+            started: &Cell<bool>,
         ) -> Poll<Result<http::Response<HttpBody>, FunctionResponsePollError>> {
             let mut store = match self.store_lock().await {
                 Ok(v) => v,
@@ -436,8 +479,9 @@ pub(crate) mod function_response_poll {
                 progress_tracker
             });
 
+            started.set(true);
             let result = self.fn_function_response_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
-                .map_err(WasmFunctionCallError::from)
+                .map_err(|err| self.handle_call_error(err))
                 .map_err(FunctionResponsePollError::from);
             *progress.borrow_mut() = FunctionResponsePollProgress::FunctionResponsePollCalled;
 
@@ -795,4 +839,48 @@ pub enum FunctionProgressTracker {
     HttpBodyFramePoll,
     BodyDrop,
     HttpBodySerialize,
+}
+
+/// Runs a WASM `call_async` inline on the normal path, and only moves it onto
+/// `tokio::task::spawn_local` if dropped after WASM execution has started so the
+/// Wasmtime fiber always finishes and unwinds cleanly instead of corrupting the instance.
+struct UncancellableWasmCall<T: 'static> {
+    future: Option<LocalBoxFuture<'static, T>>,
+    started: Rc<Cell<bool>>,
+    cancelled: Rc<Cell<bool>>,
+}
+
+impl<T: 'static> UncancellableWasmCall<T> {
+    fn new(f: impl FnOnce(Rc<Cell<bool>>, Rc<Cell<bool>>) -> LocalBoxFuture<'static, T>) -> Self {
+        let started = Rc::new(Cell::new(false));
+        let cancelled = Rc::new(Cell::new(false));
+        let future = f(started.clone(), cancelled.clone());
+        Self { future: Some(future), started, cancelled }
+    }
+}
+
+impl<T: 'static> Future for UncancellableWasmCall<T> {
+    type Output = T;
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+        let result = match self.future.as_mut() {
+            Some(future) => future.poll_unpin(cx),
+            None => unreachable!("UncancellableWasmCall polled after completion"),
+        };
+        if result.is_ready() {
+            self.future = None;
+        }
+        result
+    }
+}
+
+impl<T: 'static> Drop for UncancellableWasmCall<T> {
+    fn drop(&mut self) {
+        if self.started.get() && let Some(future) = self.future.take() {
+            self.cancelled.set(true);
+            tokio::task::spawn_local(async move {
+                let _ = future.await;
+            });
+        }
+    }
 }

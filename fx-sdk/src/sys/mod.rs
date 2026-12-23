@@ -55,51 +55,53 @@ pub extern "C" fn _fx_http_body_frame_poll(resource_id: u64) -> u64 {
     use std::task::{Context, Waker};
     let mut context = Context::from_waker(Waker::noop());
 
-    RESOURCE_SET.with_borrow_mut(|resources| {
-        let result = match &mut resources.http_bodies.get_mut(resource_id.into()).as_mut().unwrap().0 {
-            HttpBodyInner::Stream(stream) => {
-                match stream.poll_next_unpin(&mut context) {
-                    Poll::Pending => Poll::Pending,
-                    Poll::Ready(frame) => {
-                        Poll::Ready(frame.map(|v| v.map(|v| v.to_vec())))
-                    }
+    let mut body = RESOURCE_SET.with_borrow_mut(|resources| resources.http_bodies.detach(resource_id.into())).unwrap();
+
+    let result = match &mut body.0 {
+        HttpBodyInner::Stream(stream) => {
+            match stream.poll_next_unpin(&mut context) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(frame) => {
+                    Poll::Ready(frame.map(|v| v.map(|v| v.to_vec())))
                 }
-            },
-            HttpBodyInner::Empty => Poll::Ready(None),
-            HttpBodyInner::HostResource(_) => panic!("stream poll should not be called for host resources"), // TODO: http body should be split into seperate resources
-        };
+            }
+        },
+        HttpBodyInner::Empty => Poll::Ready(None),
+        HttpBodyInner::HostResource(_) => panic!("stream poll should not be called for host resources"), // TODO: http body should be split into seperate resources
+    };
 
-        let result = match result {
-            Poll::Pending => FunctionHttpBodyFramePollResult {
-                tag: 2,
+    RESOURCE_SET.with_borrow_mut(|resources| resources.http_bodies.reattach(resource_id.into(), body));
+
+    let result = match result {
+        Poll::Pending => FunctionHttpBodyFramePollResult {
+            tag: 2,
+            ..Default::default()
+        },
+        Poll::Ready(None) => FunctionHttpBodyFramePollResult {
+            tag: 0,
+            ..Default::default()
+        },
+        Poll::Ready(Some(Ok(v))) => FunctionHttpBodyFramePollResult {
+            tag: 1,
+            _pad: Default::default(),
+            frame_bytes_addr: v.as_ptr() as u64,
+            frame_bytes_len: v.len() as u64,
+            frame_bytes_resource_id: RESOURCE_SET.with_borrow_mut(|resources| resources.bytes.insert(v)).into(),
+        },
+        Poll::Ready(Some(Err(HttpStreamError::AxumStreamRead(err)))) => {
+            error!("axum stream error when reading http body: {err:?}");
+            FunctionHttpBodyFramePollResult {
+                tag: 3,
                 ..Default::default()
-            },
-            Poll::Ready(None) => FunctionHttpBodyFramePollResult {
-                tag: 0,
-                ..Default::default()
-            },
-            Poll::Ready(Some(Ok(v))) => FunctionHttpBodyFramePollResult {
-                tag: 1,
-                _pad: Default::default(),
-                frame_bytes_addr: v.as_ptr() as u64,
-                frame_bytes_len: v.len() as u64,
-                frame_bytes_resource_id: resources.bytes.insert(v).into(),
-            },
-            Poll::Ready(Some(Err(HttpStreamError::AxumStreamRead(err)))) => {
-                error!("axum stream error when reading http body: {err:?}");
-                FunctionHttpBodyFramePollResult {
-                    tag: 3,
-                    ..Default::default()
-                }
-            },
-        };
+            }
+        },
+    };
 
-        unsafe {
-            std::ptr::addr_of_mut!(HTTP_BODY_FRAME_POLL_RESULT).write(result);
-        }
+    unsafe {
+        std::ptr::addr_of_mut!(HTTP_BODY_FRAME_POLL_RESULT).write(result);
+    }
 
-        std::ptr::addr_of!(HTTP_BODY_FRAME_POLL_RESULT) as u64
-    })
+    std::ptr::addr_of!(HTTP_BODY_FRAME_POLL_RESULT) as u64
 }
 
 #[unsafe(no_mangle)]
