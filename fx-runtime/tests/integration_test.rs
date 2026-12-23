@@ -415,6 +415,17 @@ async fn blob_wrong_binding_name() {
 }
 
 #[tokio::test]
+async fn blob_wrong_binding_name_put_and_delete() {
+    let client = init_fx_server().await;
+
+    let result = client.post("/test/blob/wrong-binding-name").send().await.unwrap();
+    assert_eq!(200, result.status().as_u16(), "put with wrong binding name failed: {:?}", result.text().await.unwrap());
+
+    let result = client.delete("/test/blob/wrong-binding-name").send().await.unwrap();
+    assert_eq!(200, result.status().as_u16(), "delete with wrong binding name failed: {:?}", result.text().await.unwrap());
+}
+
+#[tokio::test]
 async fn fetch() {
     let request_id = ulid::Ulid::new();
     let client = init_fx_server().await;

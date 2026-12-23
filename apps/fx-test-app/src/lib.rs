@@ -15,7 +15,7 @@ use {
         sleep,
         HttpRequest,
         HttpResponse,
-        io::{http::{fetch, FetchError, HttpBody}, blob::BlobGetError, kv::{self, KvSetNxPxError}, env, tasks},
+        io::{http::{fetch, FetchError, HttpBody}, blob::{BlobGetError, BlobPutError, BlobDeleteError}, kv::{self, KvSetNxPxError}, env, tasks},
         StatusCode,
         utils::{axum::handle_request, migrations::{Migrations, Migration, SqlMigrationError}},
         random,
@@ -89,7 +89,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/random", get(test_random))
             .route("/test/time", get(test_time))
             .route("/test/blob", get(test_blob_get).post(test_blob_put).delete(test_blob_delete))
-            .route("/test/blob/wrong-binding-name", get(test_blob_wrong_binding_name))
+            .route("/test/blob/wrong-binding-name", get(test_blob_wrong_binding_name).post(test_blob_wrong_binding_name_put).delete(test_blob_wrong_binding_name_delete))
             .route("/test/fetch", get(test_fetch))
             .route("/test/fetch/post", get(test_fetch_post))
             .route("/test/fetch/json", get(test_fetch_json))
@@ -451,6 +451,20 @@ async fn test_blob_wrong_binding_name() -> (StatusCode, String) {
     match blob("test-blob-wrong-binding-name").get("test-key".to_owned()).await {
         Err(BlobGetError::BindingNotExists) => (StatusCode::OK, "got BindingNotExists, as expected".to_owned()),
         other => (StatusCode::INTERNAL_SERVER_ERROR, format!("unexpected result when getting key from binding that does not exist: {other:?}"))
+    }
+}
+
+async fn test_blob_wrong_binding_name_put() -> (StatusCode, String) {
+    match blob("test-blob-wrong-binding-name").put("test-key".to_owned(), b"test-value".to_vec()).await {
+        Err(BlobPutError::BindingNotExists) => (StatusCode::OK, "got BindingNotExists, as expected".to_owned()),
+        other => (StatusCode::INTERNAL_SERVER_ERROR, format!("unexpected result when putting key to binding that does not exist: {other:?}")),
+    }
+}
+
+async fn test_blob_wrong_binding_name_delete() -> (StatusCode, String) {
+    match blob("test-blob-wrong-binding-name").delete("test-key".to_owned()).await {
+        Err(BlobDeleteError::BindingNotExists) => (StatusCode::OK, "got BindingNotExists, as expected".to_owned()),
+        other => (StatusCode::INTERNAL_SERVER_ERROR, format!("unexpected result when deleting key from binding that does not exist: {other:?}")),
     }
 }
 

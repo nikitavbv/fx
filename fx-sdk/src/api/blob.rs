@@ -33,6 +33,8 @@ impl BlobBucket {
         match request.get_result().which().unwrap() {
             abi_blob_capnp::blob_put_result::result::Which::Ok(()) => Ok(()),
             abi_blob_capnp::blob_put_result::result::Which::StorageError(()) => Err(BlobPutError::StorageError),
+            abi_blob_capnp::blob_put_result::result::Which::BindingNotExists(()) => Err(BlobPutError::BindingNotExists),
+            abi_blob_capnp::blob_put_result::result::Which::BadRequest(()) => Err(BlobPutError::InternalSdkError),
         }
     }
 
@@ -58,7 +60,8 @@ impl BlobBucket {
             abi_blob_capnp::blob_get_response::response::Which::Value(v) => Ok(Some(v.unwrap().to_vec())),
             abi_blob_capnp::blob_get_response::response::Which::BindingNotExists(_) => Err(BlobGetError::BindingNotExists),
             abi_blob_capnp::blob_get_response::response::Which::BadRequestArgumentOutOfBounds(_)
-            | abi_blob_capnp::blob_get_response::response::Which::BadRequestFailedToAccessMemory(_) => Err(BlobGetError::InternalSdkError),
+            | abi_blob_capnp::blob_get_response::response::Which::BadRequestFailedToAccessMemory(_)
+            | abi_blob_capnp::blob_get_response::response::Which::BadRequest(()) => Err(BlobGetError::InternalSdkError),
             abi_blob_capnp::blob_get_response::response::Which::StorageError(()) => Err(BlobGetError::StorageError),
         }
     }
@@ -83,6 +86,8 @@ impl BlobBucket {
         match request.get_response().which().unwrap() {
             abi_blob_capnp::blob_delete_response::response::Which::Ok(()) => Ok(()),
             abi_blob_capnp::blob_delete_response::response::Which::StorageError(()) => Err(BlobDeleteError::StorageError),
+            abi_blob_capnp::blob_delete_response::response::Which::BindingNotExists(()) => Err(BlobDeleteError::BindingNotExists),
+            abi_blob_capnp::blob_delete_response::response::Which::BadRequest(()) => Err(BlobDeleteError::InternalSdkError),
         }
     }
 }
@@ -93,6 +98,8 @@ pub fn blob(binding: impl Into<String>) -> BlobBucket {
 
 #[derive(Debug, Error)]
 pub enum BlobPutError {
+    #[error("blob binding with this name does not exist")]
+    BindingNotExists,
     #[error("failed to put blob because of an error in runtime storage implementation")]
     StorageError,
     #[error("failed to read blob because of internal error in fx sdk")]
@@ -113,6 +120,8 @@ pub enum BlobGetError {
 
 #[derive(Debug, Error)]
 pub enum BlobDeleteError {
+    #[error("blob binding with this name does not exist")]
+    BindingNotExists,
     #[error("failed to delete blob because of an error in runtime storage implementation")]
     StorageError,
     #[error("failed to read blob because of internal error in fx sdk")]

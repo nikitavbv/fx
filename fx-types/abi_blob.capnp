@@ -10,6 +10,8 @@ struct BlobPutResult {
     result :union {
         ok @0 :Void;
         storageError @1 :Void;
+        bindingNotExists @2 :Void;
+        badRequest @3 :Void;
     }
 }
 
@@ -26,6 +28,7 @@ struct BlobGetResponse {
         badRequestArgumentOutOfBounds @3 :Void;
         badRequestFailedToAccessMemory @4 :Void;
         storageError @5 :Void;
+        badRequest @6 :Void;
     }
 }
 
@@ -38,5 +41,7 @@ struct BlobDeleteResponse {
     response :union {
         ok @0 :Void;
         storageError @1 :Void;
+        bindingNotExists @2 :Void;
+        badRequest @3 :Void;
     }
 }
