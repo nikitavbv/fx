@@ -105,6 +105,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/log/span", get(test_log_span))
             .route("/test/metrics/counter-increment", get(test_metrics_counter_increment))
             .route("/test/metrics/counter-with-labels-increment", get(test_metrics_counter_with_labels_increment))
+            .route("/test/metrics/invalid-id", get(test_metrics_invalid_id))
             .route("/test/unknown-import", get(test_unknown_import))
             .route("/test/cron", get(read_cron_status))
             .route("/test/cron/custom-endpoint", get(read_cron_custom_endpoint_status))
@@ -574,6 +575,19 @@ async fn test_metrics_counter_increment(Extension(metrics): Extension<Metrics>) 
 async fn test_metrics_counter_with_labels_increment(Extension(metrics): Extension<Metrics>) -> &'static str {
     metrics.test_counter_with_label1.increment();
     metrics.test_counter_with_label2.increment_by(2);
+    "ok.\n"
+}
+
+async fn test_metrics_invalid_id() -> &'static str {
+    #[link(wasm_import_module = "fx")]
+    unsafe extern "C" {
+        fn fx_metrics_counter_increment(metric_id: u64, delta: u64);
+        fn fx_metrics_gauge_update(metric_id: u64, value: i64);
+    }
+    unsafe {
+        fx_metrics_counter_increment(999, 1);
+        fx_metrics_gauge_update(999, 1);
+    }
     "ok.\n"
 }
 

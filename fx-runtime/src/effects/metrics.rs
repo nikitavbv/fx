@@ -68,23 +68,34 @@ impl FunctionMetricsState {
         })
     }
 
+    fn metric_key(&self, metric_id: MetricId) -> Option<&MetricKey> {
+        usize::try_from(metric_id.id).ok().and_then(|id| self.metrics_series.get(id))
+    }
+
     pub(crate) fn counter_increment(&mut self, key: MetricId, delta: u64) {
-        *self.metrics_counter_delta.entry(key).or_insert(0) += delta;
+        if self.metric_key(key).is_none() {
+            return;
+        }
+        let counter = self.metrics_counter_delta.entry(key).or_insert(0);
+        *counter = counter.saturating_add(delta);
     }
 
     pub(crate) fn gauge_update(&mut self, key: MetricId, value: i64) {
+        if self.metric_key(key).is_none() {
+            return;
+        }
         self.gauges_updates.insert(key, value);
     }
 
     pub(crate) fn flush_delta(&mut self) -> FunctionMetricsDelta {
-        let counters_delta = std::mem::replace(&mut self.metrics_counter_delta, HashMap::new())
+        let counters_delta = std::mem::take(&mut self.metrics_counter_delta)
             .into_iter()
-            .map(|(metric_id, delta)| (self.metrics_series.get(metric_id.id as usize).unwrap().clone(), delta))
+            .filter_map(|(metric_id, delta)| Some((self.metric_key(metric_id)?.clone(), delta)))
             .collect();
 
-        let gauges_updates = std::mem::replace(&mut self.gauges_updates, HashMap::new())
+        let gauges_updates = std::mem::take(&mut self.gauges_updates)
             .into_iter()
-            .map(|(metric_id, value)| (self.metrics_series.get(metric_id.id as usize).unwrap().clone(), value))
+            .filter_map(|(metric_id, value)| Some((self.metric_key(metric_id)?.clone(), value)))
             .collect();
 
         FunctionMetricsDelta {
@@ -294,7 +305,8 @@ impl FunctionMetricsDelta {
 
     pub(crate) fn append(&mut self, other: FunctionMetricsDelta) {
         for (metric_key, delta) in other.counters_delta {
-            *self.counters_delta.entry(metric_key).or_insert(0) += delta;
+            let counter = self.counters_delta.entry(metric_key).or_insert(0);
+            *counter = counter.saturating_add(delta);
         }
 
         for (metric_key, value) in other.gauges_updates {

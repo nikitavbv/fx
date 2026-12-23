@@ -1733,6 +1733,54 @@ async fn broken_syscalls_out_of_bounds_poll_result_does_not_panic_runtime() {
     assert_eq!(502, response.status().as_u16(), "expected a 502 error response, got {}", response.status());
 }
 
+#[tokio::test]
+async fn invalid_metric_id_does_not_panic_worker() {
+    let server = FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx".into()),
+        server: HttpServerConfig { port: ServerPort { value: 8089 } },
+        workers: Some(1),
+        functions_dir: "/tmp/fx/functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9009 }),
+    }).start().unwrap();
+
+    let wasm = fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap();
+    server.deploy_function(
+        FunctionId::new("bad-metrics-app"),
+        FunctionConfig::new("/tmp/fx/functions/bad-metrics-app.fx.yaml".into())
+            .with_code_inline(wasm.clone())
+            .with_trigger_http(None)
+    ).await.unwrap();
+    server.deploy_function(
+        FunctionId::new("healthy-app"),
+        FunctionConfig::new("/tmp/fx/functions/healthy-app.fx.yaml".into())
+            .with_code_inline(wasm)
+            .with_trigger_http(Some("healthy.fx.local".to_owned()))
+    ).await.unwrap();
+
+    let response = reqwest::Client::new()
+        .get("http://127.0.0.1:8089/test/metrics/invalid-id")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, response.status().as_u16());
+
+    sleep(Duration::from_millis(2500)).await;
+
+    let response = reqwest::Client::new()
+        .get("http://127.0.0.1:8089/")
+        .header("Host", "healthy.fx.local")
+        .send()
+        .await
+        .expect("worker thread should still be alive after metrics flush");
+    assert_eq!(200, response.status().as_u16());
+    assert_eq!("hello fx!", response.text().await.unwrap());
+}
+
 async fn init_fx_server() -> TestClient {
     static TEST_SERVER: OnceLock<TestServer> = OnceLock::new();
 
