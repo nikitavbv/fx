@@ -119,6 +119,12 @@ impl NoopLogger {
     }
 }
 
+impl Default for NoopLogger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Logger for NoopLogger {
     fn log(&self, _message: LogMessageEvent) {
     }
