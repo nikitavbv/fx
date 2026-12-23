@@ -15,7 +15,6 @@ impl CronDatabase {
         database.exec(Query::new("create table if not exists cron_tasks (task_id text primary key, last_run_at datetime)".to_owned()))
             .map_err(|err| {
                 error!("failed to create cron_tasks table when creating cron database: {err:?}");
-                ()
             })?;
 
         Ok(Self {
@@ -29,7 +28,6 @@ impl CronDatabase {
                 .with_param(SqlValue::Text(task_id.to_owned()))
         ).map_err(|err| {
             error!("get_prev_run_time: sql query failed: {err:?}");
-            ()
         })?;
 
         let result_row = match result.rows.first() {
@@ -70,7 +68,6 @@ impl CronDatabase {
                 .with_param(SqlValue::Text(run_at.format(DATE_TIME_FORMAT).to_string()))
         ).map(|_| ()).map_err(|err| {
             error!("failed to update run time: {err:?}");
-            ()
         })
     }
 }
