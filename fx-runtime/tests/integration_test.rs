@@ -1444,6 +1444,64 @@ async fn requests_wait_for_the_first_definitions_scan_instead_of_failing() {
 }
 
 #[tokio::test]
+async fn updating_only_wasm_file_reloads_function() {
+    let base_dir = std::path::Path::new("/tmp/fx/wasm-reload");
+    let functions_dir = base_dir.join("functions");
+
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&functions_dir).unwrap();
+
+    fs::copy("../target/wasm32-unknown-unknown/release/fx_test_app.wasm", functions_dir.join("app.wasm")).unwrap();
+    fs::write(functions_dir.join("app.fx.yaml"), "triggers:\n  http:\n  - {}\n").unwrap();
+
+    let _server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8090 },
+        },
+        workers: Some(1),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9010 }),
+    }).start().unwrap();
+
+    let client = reqwest::Client::new();
+
+    let mut response = None;
+    for _ in 0..500 {
+        if let Ok(v) = client.get("http://127.0.0.1:8090/").send().await {
+            response = Some(v);
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    let response = response.expect("server did not start listening on port 8090");
+    assert_eq!(200, response.status().as_u16());
+    assert_eq!("hello fx!", response.text().await.unwrap());
+
+    sleep(Duration::from_millis(200)).await;
+
+    let staged_wasm = base_dir.join("app.wasm.new");
+    fs::copy("../target/wasm32-unknown-unknown/release/fx_test_app_rpc.wasm", &staged_wasm).unwrap();
+    fs::rename(&staged_wasm, functions_dir.join("app.wasm")).unwrap();
+
+    let mut body = String::new();
+    for _ in 0..50 {
+        sleep(Duration::from_millis(100)).await;
+        body = client.get("http://127.0.0.1:8090/").send().await.unwrap().text().await.unwrap();
+        if body == "hello from other function!" {
+            break;
+        }
+    }
+
+    assert_eq!("hello from other function!", body, "function did not reload after updating only its .wasm file");
+}
+
+#[tokio::test]
 async fn client_disconnect_cancels_the_outgoing_fetch() {
     let client = init_fx_server().await;
 

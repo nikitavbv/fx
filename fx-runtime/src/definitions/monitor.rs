@@ -39,7 +39,7 @@ pub(crate) struct DefinitionsMonitor {
 
     // DefinitionsMonitor requests FunctionDeployment creation and assigns IDs to them.
     deployment_id_counter: RefCell<u64>,
-    deployed_state: RefCell<HashMap<FunctionId, FunctionConfig>>,
+    deployed_state: RefCell<HashMap<FunctionId, (FunctionConfig, blake3::Hash)>>,
 }
 
 impl DefinitionsMonitor {
@@ -135,14 +135,26 @@ impl DefinitionsMonitor {
                 }
             };
 
-            if prev_state.get(&function_id) == Some(&function_config) {
-                // identical config, skip.
+            let module_code = match self.read_function_code(&function_id, &function_config).await {
+                Ok(v) => v,
+                Err(ApplyConfigError::FunctionCodeNotFound) => {
+                    warn!("failed to apply config for {function_id:?} because function code was not found");
+                    continue;
+                },
+                Err(_) => {
+                    warn!("failed to apply config for {function_id:?} because failed to load function code");
+                    continue;
+                },
+            };
+
+            let code_hash = blake3::hash(&module_code);
+            if prev_state.get(&function_id).is_some_and(|(prev_config, prev_hash)| prev_config == &function_config && *prev_hash == code_hash) {
                 continue;
             }
 
-            match self.apply_config(function_id.clone(), function_config.clone()).await {
+            match self.apply_config_with_code(function_id.clone(), function_config.clone(), module_code).await {
                 Ok(()) => {
-                    self.deployed_state.borrow_mut().insert(function_id, function_config);
+                    self.deployed_state.borrow_mut().insert(function_id, (function_config, code_hash));
                     continue;
                 },
                 Err(ApplyConfigError::CronTaskShutdown) => {
@@ -204,27 +216,30 @@ impl DefinitionsMonitor {
         }
     }
 
+    async fn read_function_code(&self, function_id: &FunctionId, config: &FunctionConfig) -> Result<Vec<u8>, ApplyConfigError> {
+        let path = match &config.code {
+            Some(FunctionCodeConfig::Inline(v)) => return Ok(v.clone()),
+            Some(FunctionCodeConfig::Path(v)) => PathBuf::from(v),
+            None => self.function_id_to_path(function_id).with_added_extension("wasm"),
+        };
+
+        fs::read(&path).await
+            .map_err(|err| if err.kind() == std::io::ErrorKind::NotFound {
+                ApplyConfigError::FunctionCodeNotFound
+            } else {
+                ApplyConfigError::FunctionCodeFailedToRead
+            })
+    }
+
     pub(crate) async fn apply_config(&self, function_id: FunctionId, config: FunctionConfig) -> Result<(), ApplyConfigError> {
+        let module_code = self.read_function_code(&function_id, &config).await?;
+        self.apply_config_with_code(function_id, config, module_code).await
+    }
+
+    async fn apply_config_with_code(&self, function_id: FunctionId, config: FunctionConfig, module_code: Vec<u8>) -> Result<(), ApplyConfigError> {
         info!("applying config for: {:?}", function_id.as_string());
 
         self.runtime_state.add_function(function_id.clone());
-
-        // first, precompile module:
-        let module_code = match config.code {
-            Some(v) => match v {
-                FunctionCodeConfig::Path(v) => fs::read(&v).await.unwrap(),
-                FunctionCodeConfig::Inline(v) => v,
-            },
-            None => {
-                let module_code = self.function_id_to_path(&function_id).with_added_extension("wasm");
-                fs::read(&module_code).await
-                    .map_err(|err| if err.kind() == std::io::ErrorKind::NotFound {
-                        ApplyConfigError::FunctionCodeNotFound
-                    } else {
-                        ApplyConfigError::FunctionCodeFailedToRead
-                    })?
-            }
-        };
 
         let (compiler_response_tx, compiler_response_rx) = oneshot::channel();
         self.compiler_tx.send_async(CompilerMessage {
