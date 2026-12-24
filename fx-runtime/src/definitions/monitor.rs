@@ -1,7 +1,7 @@
 use {
     std::{
         cell::RefCell,
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         path::{Path, PathBuf},
         time::Duration,
         str::FromStr,
@@ -104,6 +104,7 @@ impl DefinitionsMonitor {
     async fn reconcile_definitions(&self) {
         let root = self.functions_directory.clone();
         let prev_state = self.deployed_state.borrow().clone();
+        let mut seen_functions = HashSet::new();
 
         for entry in WalkDir::new(&root) {
             let entry = match entry {
@@ -126,6 +127,7 @@ impl DefinitionsMonitor {
                     continue;
                 },
             };
+            seen_functions.insert(function_id.clone());
 
             let function_config = match FunctionConfig::load(entry_path.to_path_buf()).await {
                 Ok(v) => v,
@@ -176,19 +178,21 @@ impl DefinitionsMonitor {
                 Err(ApplyConfigError::FunctionCodeFailedToRead) => {
                     warn!("failed to apply config for {function_id:?} because failed to load function code");
                     continue;
-                }
+                },
+                Err(ApplyConfigError::InvalidCronSchedule) => {
+                    warn!("failed to apply config for {function_id:?} because of invalid cron schedule");
+                    continue;
+                },
             };
         }
 
-        {
-            let current_state = self.deployed_state.borrow();
-            for (function_id, _function_config) in prev_state {
-                if current_state.contains_key(&function_id) {
-                    continue;
-                }
-
-                self.remove_function(function_id);
+        for (function_id, _) in prev_state {
+            if seen_functions.contains(&function_id) {
+                continue;
             }
+
+            self.deployed_state.borrow_mut().remove(&function_id);
+            self.remove_function(function_id);
         }
     }
 
@@ -238,6 +242,22 @@ impl DefinitionsMonitor {
 
     async fn apply_config_with_code(&self, function_id: FunctionId, config: FunctionConfig, module_code: Vec<u8>) -> Result<(), ApplyConfigError> {
         info!("applying config for: {:?}", function_id.as_string());
+
+        let cron_triggers = config.triggers.iter()
+            .flat_map(|v| v.cron.iter())
+            .flat_map(|v| v.iter())
+            .map(|v| Ok(CronTrigger {
+                id: format!("{}::{}", function_id.as_str(), v.id),
+                name: v.id.clone(),
+                schedule: cron::Schedule::from_str(&v.schedule)
+                    .map_err(|err| {
+                        warn!("invalid cron schedule {:?} for function {:?}: {err:?}", v.schedule, function_id.as_string());
+                        ApplyConfigError::InvalidCronSchedule
+                    })?,
+                endpoint: v.endpoint.clone(),
+                timeout: v.timeout_ms.map(Duration::from_millis),
+            }))
+            .collect::<Result<Vec<_>, ApplyConfigError>>()?;
 
         self.runtime_state.add_function(function_id.clone());
 
@@ -356,18 +376,6 @@ impl DefinitionsMonitor {
             }
         }
 
-        let cron_triggers = config.triggers.iter()
-            .flat_map(|v| v.cron.iter())
-            .flat_map(|v| v.iter())
-            .map(|v| CronTrigger {
-                id: format!("{}::{}", function_id.as_str(), v.id),
-                name: v.id.clone(),
-                schedule: cron::Schedule::from_str(&v.schedule).unwrap(),
-                endpoint: v.endpoint.clone(),
-                timeout: v.timeout_ms.map(Duration::from_millis),
-            })
-            .collect::<Vec<_>>();
-
         let cron_task_infos = config.triggers.iter()
             .flat_map(|v| v.cron.iter())
             .flat_map(|v| v.iter())
@@ -416,4 +424,6 @@ pub(crate) enum ApplyConfigError {
     FunctionCodeNotFound,
     #[error("failed to read function code")]
     FunctionCodeFailedToRead,
+    #[error("invalid cron schedule")]
+    InvalidCronSchedule,
 }

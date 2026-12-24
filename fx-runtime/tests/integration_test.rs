@@ -1502,6 +1502,119 @@ async fn updating_only_wasm_file_reloads_function() {
 }
 
 #[tokio::test]
+async fn deleting_definition_removes_function() {
+    let base_dir = std::path::Path::new("/tmp/fx/hot-delete");
+    let functions_dir = base_dir.join("functions");
+
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&functions_dir).unwrap();
+
+    fs::copy("../target/wasm32-unknown-unknown/release/fx_test_app.wasm", functions_dir.join("app.wasm")).unwrap();
+    fs::write(functions_dir.join("app.fx.yaml"), "triggers:\n  http:\n  - {}\n").unwrap();
+
+    let _server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8091 },
+        },
+        workers: Some(1),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9011 }),
+    }).start().unwrap();
+
+    let client = reqwest::Client::new();
+
+    let mut response = None;
+    for _ in 0..500 {
+        if let Ok(v) = client.get("http://127.0.0.1:8091/").send().await {
+            response = Some(v);
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    let response = response.expect("server did not start listening on port 8091");
+    assert_eq!(200, response.status().as_u16());
+    assert_eq!("hello fx!", response.text().await.unwrap());
+
+    sleep(Duration::from_millis(200)).await;
+
+    fs::remove_file(functions_dir.join("app.fx.yaml")).unwrap();
+
+    let mut status = 0;
+    for _ in 0..30 {
+        sleep(Duration::from_millis(100)).await;
+        status = client.get("http://127.0.0.1:8091/").send().await.unwrap().status().as_u16();
+        if status == 502 {
+            break;
+        }
+    }
+
+    assert_eq!(502, status, "deleted function is still serving requests");
+}
+
+#[tokio::test]
+async fn invalid_cron_schedule_does_not_crash_monitor() {
+    let base_dir = std::path::Path::new("/tmp/fx/invalid-cron");
+    let functions_dir = base_dir.join("functions");
+
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&functions_dir).unwrap();
+
+    fs::copy("../target/wasm32-unknown-unknown/release/fx_test_app.wasm", functions_dir.join("bad.wasm")).unwrap();
+    fs::write(functions_dir.join("bad.fx.yaml"), "triggers:\n  cron:\n  - id: broken\n    schedule: 'not a valid cron'\n").unwrap();
+
+    let _server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8092 },
+        },
+        workers: Some(1),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9012 }),
+    }).start().unwrap();
+
+    let client = reqwest::Client::new();
+
+    for _ in 0..500 {
+        if client.get("http://127.0.0.1:8092/").send().await.is_ok() {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    sleep(Duration::from_millis(200)).await;
+
+    fs::copy("../target/wasm32-unknown-unknown/release/fx_test_app.wasm", functions_dir.join("good.wasm")).unwrap();
+    fs::write(functions_dir.join("good.fx.yaml"), "triggers:\n  http:\n  - {}\n").unwrap();
+
+    let mut status = 0;
+    let mut body = String::new();
+    for _ in 0..30 {
+        sleep(Duration::from_millis(100)).await;
+        if let Ok(response) = client.get("http://127.0.0.1:8092/").send().await {
+            status = response.status().as_u16();
+            body = response.text().await.unwrap();
+            if status == 200 {
+                break;
+            }
+        }
+    }
+
+    assert_eq!(200, status, "monitor crashed on invalid cron schedule and failed to load subsequent valid function, body: {body:?}");
+    assert_eq!("hello fx!", body);
+}
+
+#[tokio::test]
 async fn client_disconnect_cancels_the_outgoing_fetch() {
     let client = init_fx_server().await;
 

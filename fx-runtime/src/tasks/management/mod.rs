@@ -45,6 +45,8 @@ pub(crate) enum DeployFunctionError {
     FunctionCodeNotFound,
     #[error("failed to deploy function: failed to read function code")]
     FunctionCodeFailedToRead,
+    #[error("failed to deploy function: invalid cron schedule")]
+    InvalidCronSchedule,
 }
 
 #[derive(Debug)]
@@ -160,6 +162,7 @@ pub(crate) fn run_management_task(
                                         Err(ApplyConfigError::CompilerError) => Err(DeployFunctionError::CompileError),
                                         Err(ApplyConfigError::FunctionCodeNotFound) => Err(DeployFunctionError::FunctionCodeNotFound),
                                         Err(ApplyConfigError::FunctionCodeFailedToRead) => Err(DeployFunctionError::FunctionCodeFailedToRead),
+                                        Err(ApplyConfigError::InvalidCronSchedule) => Err(DeployFunctionError::InvalidCronSchedule),
                                     };
                                     // error can be ignored here because it means that request was cancelled
                                     let _ = msg.on_ready.send(result);
