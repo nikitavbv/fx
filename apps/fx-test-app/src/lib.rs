@@ -92,6 +92,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/blob", get(test_blob_get).post(test_blob_put).delete(test_blob_delete))
             .route("/test/blob/wrong-binding-name", get(test_blob_wrong_binding_name).post(test_blob_wrong_binding_name_put).delete(test_blob_wrong_binding_name_delete))
             .route("/test/fetch", get(test_fetch))
+            .route("/test/fetch/url", get(test_fetch_url))
             .route("/test/fetch/post", get(test_fetch_post))
             .route("/test/fetch/json", get(test_fetch_json))
             .route("/test/fetch/query", get(test_fetch_query))
@@ -475,6 +476,11 @@ async fn test_fetch(headers: axum::http::HeaderMap) -> impl IntoResponse {
         HttpRequest::get("https://fxruntime.com/test/get").unwrap()
             .with_header("x-request-id".parse().unwrap(), headers.get("x-request-id").unwrap().clone())
     ).await.unwrap().into_body().into_response()
+}
+
+async fn test_fetch_url(headers: axum::http::HeaderMap) -> impl IntoResponse {
+    let url = headers.get("x-target-url").unwrap().to_str().unwrap();
+    fetch(HttpRequest::get(url).unwrap()).await.unwrap().into_body().into_response()
 }
 
 async fn test_fetch_post(headers: axum::http::HeaderMap) -> impl IntoResponse {

@@ -289,8 +289,9 @@ async fn worker_handle_message(
                 deployment_id.clone(),
                 Rc::new(deployment)
             );
-            // TODO: cleanup old deployments
-            world.functions.borrow_mut().insert(function_id.clone(), deployment_id);
+            if let Some(old_deployment_id) = world.functions.borrow_mut().insert(function_id.clone(), deployment_id) {
+                world.function_deployments.borrow_mut().remove(&old_deployment_id);
+            }
 
             {
                 let mut http_hosts = world.http_hosts.borrow_mut();

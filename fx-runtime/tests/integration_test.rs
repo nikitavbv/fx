@@ -2,7 +2,12 @@ use {
     std::{fs, sync::{Arc, OnceLock}, time::Instant},
     once_cell::sync::Lazy,
     tracing_subscriber::FmtSubscriber,
-    tokio::{join, time::{sleep, Duration}},
+    tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        join,
+        sync::oneshot,
+        time::{sleep, Duration},
+    },
     futures::{StreamExt, stream::FuturesUnordered, FutureExt},
     fx_runtime::{
         FxServer,
@@ -2105,6 +2110,102 @@ async fn graceful_shutdown_waits_for_in_flight_requests() {
         "shutdown returned after {:?}, before the 3s in-flight request could complete",
         shutdown_started.elapsed()
     );
+}
+
+#[tokio::test]
+async fn redeploy_cleans_up_old_deployment() {
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_port = upstream.local_addr().unwrap().port();
+    let (closed_tx, mut closed_rx) = oneshot::channel::<()>();
+
+    tokio::spawn(async move {
+        let (mut stream, _) = upstream.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok").await.unwrap();
+        stream.flush().await.unwrap();
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        let _ = closed_tx.send(());
+    });
+
+    let server = FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx".into()),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8095 },
+        },
+        workers: Some(1),
+        functions_dir: "/tmp/fx/functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9015 }),
+    }).start().unwrap();
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+            .with_trigger_http(None)
+    ).await.unwrap();
+
+    let response = reqwest::Client::new()
+        .get("http://127.0.0.1:8095/test/fetch/url")
+        .header("x-target-url", format!("http://127.0.0.1:{upstream_port}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, response.status().as_u16());
+    assert_eq!("ok", response.text().await.unwrap());
+
+    let in_flight = tokio::spawn(async {
+        reqwest::Client::new()
+            .get("http://127.0.0.1:8095/test/sleep")
+            .send()
+            .await
+            .unwrap()
+    });
+    sleep(Duration::from_millis(300)).await;
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app_rpc.wasm").unwrap())
+            .with_trigger_http(None)
+    ).await.unwrap();
+
+    let v2_response = reqwest::Client::new()
+        .get("http://127.0.0.1:8095/")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, v2_response.status().as_u16());
+    assert_eq!("hello from other function!", v2_response.text().await.unwrap());
+
+    sleep(Duration::from_millis(200)).await;
+    assert!(closed_rx.try_recv().is_err(), "old deployment should stay alive while an in-flight request is still using it");
+
+    let in_flight_response = in_flight.await.unwrap();
+    assert_eq!(200, in_flight_response.status().as_u16());
+    assert_eq!("slept for a few seconds", in_flight_response.text().await.unwrap());
+
+    tokio::time::timeout(Duration::from_secs(2), closed_rx)
+        .await
+        .expect("old deployment was leaked after redeploy and never dropped its pooled connection")
+        .unwrap();
 }
 
 async fn init_fx_server() -> TestClient {
