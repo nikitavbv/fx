@@ -99,6 +99,7 @@ pub(crate) fn run_management_task(
     cron_event_rx: flume::Receiver<CronTaskEvent>,
     management_rx: flume::Receiver<ManagementMessage>,
     ready_tx: tokio::sync::watch::Sender<bool>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     let tokio_runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -125,7 +126,7 @@ pub(crate) fn run_management_task(
 
     tokio_runtime.block_on(local_set.run_until(async {
         tokio::join!(
-            definitions_monitor.scan_definitions(),
+            definitions_monitor.scan_definitions(shutdown.clone()),
             async {
                 let mut invocations_log_file = if invocations_log_enabled {
                     open_invocations_log_file(invocations_log_path).await
@@ -247,7 +248,7 @@ pub(crate) fn run_management_task(
             },
             async {
                 if introspection_enabled {
-                    run_introspection_server(metrics.clone(), WorkersController::new(any_worker_tx, workers_tx), SendWrapper::new(runtime_state.clone()), introspection_port).await;
+                    run_introspection_server(metrics.clone(), WorkersController::new(any_worker_tx, workers_tx), SendWrapper::new(runtime_state.clone()), introspection_port, shutdown).await;
                 }
             },
         )

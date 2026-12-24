@@ -1415,7 +1415,7 @@ async fn requests_wait_for_the_first_definitions_scan_instead_of_failing() {
         fs::write(functions_directory.join(format!("slow-{index}.fx.yaml")), "triggers:\n  http:\n  - handler: 'http'\n").unwrap();
     }
 
-    FxServer::new(ServerConfig {
+    let _server = FxServer::new(ServerConfig {
         config_path: Some("/tmp/fx/startup-race/fx.yaml".into()),
         server: HttpServerConfig {
             port: ServerPort { value: 8082 },
@@ -1972,6 +1972,139 @@ async fn invalid_metric_id_does_not_panic_worker() {
         .expect("worker thread should still be alive after metrics flush");
     assert_eq!(200, response.status().as_u16());
     assert_eq!("hello fx!", response.text().await.unwrap());
+}
+
+#[tokio::test]
+async fn graceful_shutdown_stops_server_and_releases_ports() {
+    let base_dir = std::path::Path::new("/tmp/fx/graceful-shutdown");
+    let functions_dir = base_dir.join("functions");
+
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&functions_dir).unwrap();
+
+    fs::copy("../target/wasm32-unknown-unknown/release/fx_test_app.wasm", functions_dir.join("app.wasm")).unwrap();
+    fs::write(functions_dir.join("app.fx.yaml"), "triggers:\n  http:\n  - {}\n").unwrap();
+
+    let server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8093 },
+        },
+        workers: Some(2),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: true, port: 9013 }),
+    }).start().unwrap();
+
+    let client = reqwest::Client::new();
+
+    let mut response = None;
+    for _ in 0..500 {
+        if let Ok(v) = client.get("http://127.0.0.1:8093/").send().await {
+            response = Some(v);
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    let response = response.expect("server did not start listening on port 8093");
+    assert_eq!(200, response.status().as_u16());
+    assert_eq!("hello fx!", response.text().await.unwrap());
+
+    let mut introspection = None;
+    for _ in 0..500 {
+        if let Ok(v) = client.get("http://127.0.0.1:9013/metrics").send().await {
+            introspection = Some(v);
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    let introspection = introspection.expect("introspection server did not start listening on port 9013");
+    assert_eq!(200, introspection.status().as_u16());
+    assert!(!introspection.text().await.unwrap().is_empty());
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || server.shutdown()),
+    )
+        .await
+        .expect("server shutdown timed out")
+        .unwrap();
+
+    assert!(std::net::TcpListener::bind("0.0.0.0:8093").is_ok(), "http port 8093 is still bound after shutdown");
+    assert!(std::net::TcpListener::bind("0.0.0.0:9013").is_ok(), "introspection port 9013 is still bound after shutdown");
+
+    drop(client);
+}
+
+#[tokio::test]
+async fn graceful_shutdown_waits_for_in_flight_requests() {
+    let server = FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx".into()),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8094 },
+        },
+        workers: Some(1),
+        functions_dir: "/tmp/fx/functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9014 }),
+    }).start().unwrap();
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+            .with_trigger_http(None)
+    ).await.unwrap();
+
+    let ready = reqwest::Client::new()
+        .get("http://127.0.0.1:8094/")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, ready.status().as_u16());
+    assert_eq!("hello fx!", ready.text().await.unwrap());
+
+    let in_flight = tokio::spawn(async {
+        reqwest::Client::new()
+            .get("http://127.0.0.1:8094/test/sleep")
+            .send()
+            .await
+            .unwrap()
+    });
+
+    sleep(Duration::from_millis(300)).await;
+
+    let shutdown_started = Instant::now();
+    let shutdown = tokio::task::spawn_blocking(move || server.shutdown());
+
+    sleep(Duration::from_millis(100)).await;
+    let new_request = reqwest::Client::new()
+        .get("http://127.0.0.1:8094/")
+        .send()
+        .await;
+    assert!(new_request.is_err(), "server should stop accepting new connections once shutdown begins");
+
+    let in_flight_response = in_flight.await.unwrap();
+    assert_eq!(200, in_flight_response.status().as_u16());
+    assert_eq!("slept for a few seconds", in_flight_response.text().await.unwrap());
+
+    tokio::time::timeout(Duration::from_secs(10), shutdown)
+        .await
+        .expect("server shutdown timed out")
+        .unwrap();
+    assert!(
+        shutdown_started.elapsed() >= Duration::from_secs(2),
+        "shutdown returned after {:?}, before the 3s in-flight request could complete",
+        shutdown_started.elapsed()
+    );
 }
 
 async fn init_fx_server() -> TestClient {

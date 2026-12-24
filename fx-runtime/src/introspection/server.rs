@@ -1,7 +1,7 @@
 use {
     std::sync::Arc,
     chrono::{DateTime, Duration, Utc},
-    tracing::error,
+    tracing::{error, warn},
     serde::Deserialize,
     send_wrapper::SendWrapper,
     axum::{Router, routing::{get, delete}, response::Response, Extension, extract, http::StatusCode},
@@ -21,7 +21,17 @@ struct IntrospectionWorkersController {
     controller: Arc<WorkersController>,
 }
 
-pub(crate) async fn run_introspection_server(metrics: Arc<MetricsRegistry>, workers_controller: WorkersController, runtime_state: SendWrapper<RuntimeState>, port: u16) {
+pub(crate) async fn run_introspection_server(
+    metrics: Arc<MetricsRegistry>,
+    workers_controller: WorkersController,
+    runtime_state: SendWrapper<RuntimeState>,
+    port: u16,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    if *shutdown.borrow() {
+        return;
+    }
+
     let app = Router::new()
         .route("/", get(introspection_home))
         .route("/metrics", get(introspection_metrics))
@@ -41,7 +51,14 @@ pub(crate) async fn run_introspection_server(metrics: Arc<MetricsRegistry>, work
             return;
         }
     };
-    if let Err(err) = axum::serve(listener, app).await {
+    if let Err(err) = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            if shutdown.wait_for(|&v| v).await.is_err() {
+                warn!("shutdown channel closed, stopping introspection server");
+            }
+        })
+        .await
+    {
         error!("failed to start introspection server: {err:?}");
     }
 }

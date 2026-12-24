@@ -81,6 +81,7 @@ mod start {
             let (compiler_tx, compiler_rx) = flume::unbounded::<CompilerMessage>();
             let (management_tx, management_rx) = flume::unbounded::<ManagementMessage>();
             let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
             let (logger_tx, logger_rx) = flume::unbounded::<LogMessageEvent>();
             let (cron_tx, cron_rx) = flume::unbounded();
             let (cron_event_tx, cron_event_rx) = flume::unbounded::<CronTaskEvent>();
@@ -106,11 +107,12 @@ mod start {
             let management_thread_handle = {
                 let config = self.config.clone();
                 let workers_tx = workers_tx.clone();
+                let shutdown_rx = shutdown_rx.clone();
 
                 std::thread::spawn(move || {
                     info!("started management thread");
 
-                    run_management_task(config, any_worker_tx, workers_tx, compiler_tx, cron_tx, cron_event_rx, management_rx, ready_tx);
+                    run_management_task(config, any_worker_tx, workers_tx, compiler_tx, cron_tx, cron_event_rx, management_rx, ready_tx, shutdown_rx);
                 })
             };
 
@@ -262,6 +264,7 @@ mod start {
                     logger_tx: logger_tx.clone(),
                     management_tx: management_tx.clone(),
                     ready: ready_rx.clone(),
+                    shutdown: shutdown_rx.clone(),
                 })
                 .collect::<Vec<_>>();
 
@@ -286,23 +289,37 @@ mod start {
             }
 
             Ok(RunningFxServer {
-                management_tx,
+                shutdown_tx,
+                threads: Some(ServerThreads {
+                    management_tx,
 
-                worker_handles,
-                sql_worker_handles,
-                compiler_thread_handle,
-                management_thread_handle,
-                logger_thread_handle,
-                cron_thread_handle,
-                kv_thread_handle,
-                blob_thread_handle,
-                timer_thread_handle,
+                    worker_handles,
+                    sql_worker_handles,
+                    compiler_thread_handle,
+                    management_thread_handle,
+                    logger_thread_handle,
+                    cron_thread_handle,
+                    kv_thread_handle,
+                    blob_thread_handle,
+                    timer_thread_handle,
+                }),
             })
         }
     }
 }
 
-pub struct RunningFxServer {
+#[derive(Clone)]
+pub struct ShutdownHandle {
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+}
+
+impl ShutdownHandle {
+    pub fn shutdown(&self) {
+        self.shutdown_tx.send_replace(true);
+    }
+}
+
+struct ServerThreads {
     management_tx: flume::Sender<ManagementMessage>,
 
     worker_handles: Vec<JoinHandle<()>>,
@@ -316,8 +333,10 @@ pub struct RunningFxServer {
     timer_thread_handle: JoinHandle<()>,
 }
 
-impl RunningFxServer {
-    pub fn wait_until_finished(self) {
+impl ServerThreads {
+    fn join(self) {
+        drop(self.management_tx);
+
         for handle in self.worker_handles {
             if let Err(err) = handle.join() {
                 error!("worker thread panic detected: {err:?}");
@@ -330,12 +349,47 @@ impl RunningFxServer {
         }
         wait_until_finished("kv", self.kv_thread_handle);
         wait_until_finished("blob", self.blob_thread_handle);
-        wait_until_finished("cron", self.cron_thread_handle);
-        wait_until_finished("compiler", self.compiler_thread_handle);
         wait_until_finished("logger", self.logger_thread_handle);
         wait_until_finished("management", self.management_thread_handle);
+        wait_until_finished("cron", self.cron_thread_handle);
+        wait_until_finished("compiler", self.compiler_thread_handle);
         wait_until_finished("timer", self.timer_thread_handle);
         info!("server shutdown all threads.");
+    }
+}
+
+pub struct RunningFxServer {
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+    threads: Option<ServerThreads>,
+}
+
+impl RunningFxServer {
+    pub fn shutdown_handle(&self) -> ShutdownHandle {
+        ShutdownHandle {
+            shutdown_tx: self.shutdown_tx.clone(),
+        }
+    }
+
+    pub fn shutdown(mut self) {
+        self.shutdown_tx.send_replace(true);
+        if let Some(threads) = self.threads.take() {
+            threads.join();
+        }
+    }
+
+    pub fn wait_until_finished(mut self) {
+        if let Some(threads) = self.threads.take() {
+            threads.join();
+        }
+    }
+}
+
+impl Drop for RunningFxServer {
+    fn drop(&mut self) {
+        if let Some(threads) = self.threads.take() {
+            self.shutdown_tx.send_replace(true);
+            threads.join();
+        }
     }
 }
 
@@ -372,8 +426,9 @@ mod deploy_function {
         #[allow(dead_code)]
         pub async fn deploy_function(&self, function_id: FunctionId, function_config: FunctionConfig) -> Result<(), DeployError> {
             let (response_tx, response_rx) = oneshot::channel();
+            let management_tx = &self.threads.as_ref().ok_or(DeployError::RuntimeShutdown)?.management_tx;
 
-            self.management_tx.send_async(ManagementMessage::DeployFunction(Box::new(DeployFunctionMessage { function_id, function_config, on_ready: response_tx }))).await
+            management_tx.send_async(ManagementMessage::DeployFunction(Box::new(DeployFunctionMessage { function_id, function_config, on_ready: response_tx }))).await
                 .map_err(|_| DeployError::RuntimeShutdown)?;
 
             response_rx.await.map_err(|_| DeployError::RuntimeShutdown)?.map_err(DeployError::from)

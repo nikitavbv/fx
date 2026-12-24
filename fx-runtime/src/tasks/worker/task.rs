@@ -34,6 +34,7 @@ pub(crate) struct WorkerConfig {
     pub(crate) logger_tx: flume::Sender<LogMessageEvent>,
     pub(crate) management_tx: flume::Sender<ManagementMessage>,
     pub(crate) ready: tokio::sync::watch::Receiver<bool>,
+    pub(crate) shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
 #[derive(Clone)]
@@ -115,7 +116,7 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
 
         let (local_message_queue_tx, mut local_message_queue_rx) = async_unsync::unbounded::channel::<WorkerLocalMessage>().into_split();
         let local_controller = LocalWorkerController::new(local_message_queue_tx);
-
+        let mut shutdown = worker.shutdown.clone();
 
         loop {
             tokio::select! {
@@ -128,7 +129,7 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
                     ).await,
                     Err(_) => {
                         info!("stopping worker thread because worker controller was dropped.");
-                        return;
+                        break;
                     }
                 },
 
@@ -140,7 +141,7 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
                     ),
                     None => {
                         info!("stopping worker thread because local worker message queue was dropped.");
-                        return;
+                        break;
                     }
                 },
 
@@ -174,18 +175,49 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
                     ).await,
                     Err(_) => {
                         info!("stopping worker thread because worker controller was dropped.");
-                        return;
+                        break;
                     }
                 },
 
                 _ = metrics_flush_interval.tick() => {
                     if let Err(worker_handle_metrics_flush::MetricsFlushError::ManagementChannelClosed) = worker_handle_metrics_flush(&worker, world.function_deployments.clone()) {
                         info!("stopping worker thread because management thread handle was dropped.");
-                        return;
+                        break;
                     }
+                },
+
+                _ = shutdown.wait_for(|&v| v) => {
+                    info!("stopping worker thread because shutdown was requested.");
+                    break;
                 },
             }
         }
+
+        drop(listener);
+        let graceful_shutdown = graceful.shutdown();
+        tokio::pin!(graceful_shutdown);
+        let shutdown_timeout = tokio::time::sleep(Duration::from_secs(30));
+        tokio::pin!(shutdown_timeout);
+
+        loop {
+            tokio::select! {
+                _ = &mut graceful_shutdown => break,
+                _ = &mut shutdown_timeout => {
+                    warn!("timed out waiting for in-flight http connections to finish during shutdown.");
+                    break;
+                }
+                Some(message) = local_message_queue_rx.recv() => {
+                    worker_handle_local_message(
+                        world.function_deployments.clone(),
+                        world.functions.clone(),
+                        message,
+                    );
+                }
+            }
+        }
+
+        local_message_queue_rx.close();
+        while local_message_queue_rx.try_recv().is_ok() {}
     }));
 }
 

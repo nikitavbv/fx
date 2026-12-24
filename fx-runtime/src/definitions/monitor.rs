@@ -64,7 +64,7 @@ impl DefinitionsMonitor {
         }
     }
 
-    pub(crate) async fn scan_definitions(&self) {
+    pub(crate) async fn scan_definitions(&self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
         info!("will scan definitions in: {:?}", self.functions_directory);
 
         let root = self.functions_directory.clone();
@@ -74,16 +74,26 @@ impl DefinitionsMonitor {
             error!("failed to signal runtime readiness");
         }
 
+        if *shutdown.borrow() {
+            return;
+        }
+
         info!("listening for definition changes");
         let (dirty_tx, mut dirty_rx) = tokio::sync::watch::channel(());
         let event_fn = {
             move |res: notify::Result<notify::Event>| {
-                let res = res.unwrap();
+                let res = match res {
+                    Ok(v) => v,
+                    Err(err) => {
+                        error!("failed to watch definitions directory: {err:?}");
+                        return;
+                    }
+                };
 
                 match res.kind {
                     notify::EventKind::Access(_) => {},
                     _other => {
-                        dirty_tx.send(()).unwrap();
+                        dirty_tx.send_replace(());
                     }
                 }
             }
@@ -95,9 +105,19 @@ impl DefinitionsMonitor {
         }
 
         loop {
-            dirty_rx.changed().await.unwrap();
-            dirty_rx.borrow_and_update();
-            self.reconcile_definitions().await;
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|&v| v) => {
+                    break;
+                }
+                res = dirty_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    dirty_rx.borrow_and_update();
+                    self.reconcile_definitions().await;
+                }
+            }
         }
     }
 
@@ -216,7 +236,10 @@ impl DefinitionsMonitor {
         info!("removing function: {:?}", function_id.as_string());
         self.runtime_state.remove_function(&function_id);
         for worker in self.workers_tx.iter() {
-            worker.send(WorkerMessage::RemoveFunction { function_id: function_id.clone(), on_ready: None }).unwrap();
+            if worker.send(WorkerMessage::RemoveFunction { function_id: function_id.clone(), on_ready: None }).is_err() {
+                warn!("failed to remove function {:?} because worker shut down", function_id.as_string());
+                break;
+            }
         }
     }
 
@@ -367,7 +390,7 @@ impl DefinitionsMonitor {
                 bindings_kv: bindings_kv.clone(),
                 bindings_functions: bindings_functions.clone(),
                 on_ready,
-            }))).await.unwrap();
+            }))).await.map_err(|_| ApplyConfigError::WorkerShutdown)?;
         }
 
         for on_ready_rx in on_ready_rxs {

@@ -67,7 +67,57 @@ fn main() {
                 }
             };
 
+            let shutdown = server.shutdown_handle();
+            std::thread::spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                    return;
+                };
+                if rt.block_on(wait_for_shutdown_signal()) {
+                    info!("shutdown signal received, shutting down gracefully...");
+                    shutdown.shutdown();
+                }
+            });
+
             server.wait_until_finished();
         },
+    }
+}
+
+async fn wait_for_shutdown_signal() -> bool {
+    #[cfg(unix)]
+    {
+        let mut sigterm = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(v) => Some(v),
+            Err(err) => {
+                error!("failed to install SIGTERM handler: {err:?}");
+                None
+            }
+        };
+        tokio::select! {
+            res = tokio::signal::ctrl_c() => match res {
+                Ok(()) => true,
+                Err(err) => {
+                    error!("failed to listen for SIGINT: {err:?}");
+                    false
+                }
+            },
+            _ = async {
+                if let Some(sigterm) = sigterm.as_mut() {
+                    sigterm.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => true,
+            Err(err) => {
+                error!("failed to listen for shutdown signal: {err:?}");
+                false
+            }
+        }
     }
 }
