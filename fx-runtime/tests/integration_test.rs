@@ -1883,6 +1883,13 @@ async fn init_fx_server() -> TestClient {
                     ).await;
 
                     server.deploy_function(
+                        FunctionId::new("js-demo"),
+                        FunctionConfig::new("/tmp/fx/functions/js-demo.fx.yaml".into())
+                            .with_trigger_http(Some("js-demo.fx.local".to_owned()))
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_app_demo_js.wasm").unwrap())
+                    ).await;
+
+                    server.deploy_function(
                         FunctionId::new("test-app-custom-logger"),
                         FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
                             .with_trigger_http(Some("custom-logger.fx.local".to_owned()))
@@ -1972,6 +1979,44 @@ async fn init_fx_server() -> TestClient {
     });
 
     TestClient::new(test_server.base_url.clone(), test_server.introspection_url.clone())
+}
+
+
+#[tokio::test]
+async fn demo_js_runtime() {
+    let client = init_fx_server().await;
+    let response = client
+        .post("/js/eval")
+        .header("Host", "js-demo.fx.local")
+        .body("(() => { const xs = [1, 2, 3]; return xs.map(x => x * x); })()")
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    assert_eq!("[1,4,9]", response.text().await.unwrap());
+
+    let response = client
+        .post("/js/eval")
+        .header("Host", "js-demo.fx.local")
+        .body("1 +")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(400, response.status().as_u16());
+
+    let response = client
+        .post("/js/eval")
+        .header("Host", "js-demo.fx.local")
+        .body("(() => ({ now: Date.now(), random: Math.random(), different: Math.random() !== Math.random() }))()")
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let value: serde_json::Value = response.json().await.unwrap();
+    assert!(value["now"].as_f64().unwrap() > 0.0);
+    let random = value["random"].as_f64().unwrap();
+    assert!((0.0..1.0).contains(&random));
+    assert_eq!(value["different"], true);
 }
 
 // TODO: add test that verifies that counter metrics with labels are recorded correctly

@@ -16,5 +16,6 @@ members = [
     "apps/fx-test-missing-export",
     "apps/fx-test-remove",
     "apps/fx-test-wrong-import",
-    "apps/fx-website"
+    "apps/fx-website",
+    "apps/fx-app-demo-js"
 ]

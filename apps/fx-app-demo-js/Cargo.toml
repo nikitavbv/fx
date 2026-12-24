@@ -1,0 +1,13 @@
+[package]
+name = "fx-app-demo-js"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+boa_engine = { version = "0.22.0", default-features = false }
+fx-sdk = { path = "../../fx-sdk" }
+getrandom = { version = "0.4.4", default-features = false }
+serde_json = "1.0.143"

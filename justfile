@@ -6,6 +6,7 @@ run:
 
 test:
     cargo build --target wasm32-unknown-unknown -p fx-test-app --release
+    cd apps/fx-app-demo-js && cargo build --target wasm32-unknown-unknown --release
     cargo build --target wasm32-unknown-unknown -p fx-test-app-rpc --release
     cargo build --target wasm32-unknown-unknown -p fx-test-missing-export --release
     cargo build --target wasm32-unknown-unknown -p fx-test-broken-syscalls --release
@@ -33,6 +34,9 @@ app-demo: app-fortunes
 
 app-counter:
     cargo build --target wasm32-unknown-unknown -p fx-app-counter --release
+
+app-demo-js:
+    cd apps/fx-app-demo-js && cargo build --target wasm32-unknown-unknown --release
 
 app-fortunes:
     cargo build --target wasm32-unknown-unknown -p fx-fortunes --release
