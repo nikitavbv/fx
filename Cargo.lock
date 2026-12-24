@@ -1406,6 +1406,7 @@ dependencies = [
  "base64",
  "futures",
  "fx-sdk",
+ "fx-types",
  "lazy_static",
  "serde",
  "serde_json",

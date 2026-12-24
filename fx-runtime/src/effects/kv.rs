@@ -135,9 +135,12 @@ pub(crate) fn handle_kv_request(state: &FunctionInstanceState, req: http::Reques
 }
 
 async fn handle_kv_get(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> http::Response<HttpBody> {
-    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, mut request: &[u8]) -> Result<Option<Vec<u8>>, KvGetHandlerError> {
-        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut request, capnp::message::ReaderOptions::default()).unwrap();
-        let request = request_reader.get_root::<abi_kv_capnp::kv_get_request::Reader>().unwrap();
+    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> Result<Option<Vec<u8>>, KvGetHandlerError> {
+        let bytes: Bytes = req.into_body().collect().await.map_err(|_| KvGetHandlerError::BadRequest)?.to_bytes();
+        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), capnp::message::ReaderOptions::default())
+            .map_err(|_| KvGetHandlerError::BadRequest)?;
+        let request = request_reader.get_root::<abi_kv_capnp::kv_get_request::Reader>()
+            .map_err(|_| KvGetHandlerError::BadRequest)?;
 
         let binding = request.get_binding().map_err(|_| KvGetHandlerError::BadRequest)?;
         let binding = str::from_utf8(&binding.as_bytes()).map_err(|_| KvGetHandlerError::BadRequest)?;
@@ -155,8 +158,7 @@ async fn handle_kv_get(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String
         result_rx.await.map_err(|_| KvGetHandlerError::RuntimeShutdown)
     }
 
-    let bytes: Bytes = req.into_body().collect().await.unwrap().to_bytes();
-    let kv_get_response = handler(kv_tx, &bindings, bytes.as_ref()).await;
+    let kv_get_response = handler(kv_tx, &bindings, req).await;
 
     let mut message = capnp::message::Builder::new_default();
     let message_response = message.init_root::<abi_kv_capnp::kv_get_response::Builder>();
@@ -174,9 +176,12 @@ async fn handle_kv_get(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String
 }
 
 async fn handle_kv_set(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> http::Response<HttpBody> {
-    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, mut request: &[u8]) -> Result<(), KvSetHandlerError> {
-        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut request, capnp::message::ReaderOptions::default()).unwrap();
-        let request = request_reader.get_root::<abi_kv_capnp::kv_set_request::Reader>().unwrap();
+    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> Result<(), KvSetHandlerError> {
+        let bytes: Bytes = req.into_body().collect().await.map_err(|_| KvSetHandlerError::BadRequest)?.to_bytes();
+        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), capnp::message::ReaderOptions::default())
+            .map_err(|_| KvSetHandlerError::BadRequest)?;
+        let request = request_reader.get_root::<abi_kv_capnp::kv_set_request::Reader>()
+            .map_err(|_| KvSetHandlerError::BadRequest)?;
 
         let binding = request.get_binding().map_err(|_| KvSetHandlerError::BadRequest)?;
         let binding = str::from_utf8(&binding.as_bytes()).map_err(|_| KvSetHandlerError::BadRequest)?;
@@ -201,8 +206,7 @@ async fn handle_kv_set(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String
         on_done_rx.await.map_err(|_| KvSetHandlerError::RuntimeShutdown)?.map_err(KvSetHandlerError::from)
     }
 
-    let bytes: Bytes = req.into_body().collect().await.unwrap().to_bytes();
-    let kv_set_response = handler(kv_tx, &bindings, bytes.as_ref()).await;
+    let kv_set_response = handler(kv_tx, &bindings, req).await;
 
     let mut message = capnp::message::Builder::new_default();
     let response = message.init_root::<abi_kv_capnp::kv_set_response::Builder>();
@@ -220,9 +224,12 @@ async fn handle_kv_set(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String
 }
 
 async fn handle_kv_publish(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> http::Response<HttpBody> {
-    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, mut request: &[u8]) -> Result<(), KvPublishHandlerError> {
-        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut request, capnp::message::ReaderOptions::default()).unwrap();
-        let request = request_reader.get_root::<abi_kv_capnp::kv_publish_request::Reader>().unwrap();
+    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> Result<(), KvPublishHandlerError> {
+        let bytes: Bytes = req.into_body().collect().await.map_err(|_| KvPublishHandlerError::BadRequest)?.to_bytes();
+        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), capnp::message::ReaderOptions::default())
+            .map_err(|_| KvPublishHandlerError::BadRequest)?;
+        let request = request_reader.get_root::<abi_kv_capnp::kv_publish_request::Reader>()
+            .map_err(|_| KvPublishHandlerError::BadRequest)?;
 
         let binding = request.get_binding().map_err(|_| KvPublishHandlerError::BadRequest)?;
         let binding = str::from_utf8(&binding.as_bytes()).map_err(|_| KvPublishHandlerError::BadRequest)?;
@@ -241,8 +248,7 @@ async fn handle_kv_publish(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<St
         result_rx.await.map_err(|_| KvPublishHandlerError::RuntimeShutdown)
     }
 
-    let bytes: Bytes = req.into_body().collect().await.unwrap().to_bytes();
-    let kv_publish_response = handler(kv_tx, &bindings, bytes.as_ref()).await;
+    let kv_publish_response = handler(kv_tx, &bindings, req).await;
 
     let mut message = capnp::message::Builder::new_default();
     let response = message.init_root::<abi_kv_capnp::kv_publish_result::Builder>();
@@ -259,9 +265,12 @@ async fn handle_kv_publish(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<St
 }
 
 async fn handle_kv_delex_ifeq(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> http::Response<HttpBody> {
-    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, mut request: &[u8]) -> Result<(), KvDelexHandlerError> {
-        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut request, capnp::message::ReaderOptions::default()).unwrap();
-        let request = request_reader.get_root::<abi_kv_capnp::kv_delex_request::Reader>().unwrap();
+    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> Result<(), KvDelexHandlerError> {
+        let bytes: Bytes = req.into_body().collect().await.map_err(|_| KvDelexHandlerError::BadRequest)?.to_bytes();
+        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), capnp::message::ReaderOptions::default())
+            .map_err(|_| KvDelexHandlerError::BadRequest)?;
+        let request = request_reader.get_root::<abi_kv_capnp::kv_delex_request::Reader>()
+            .map_err(|_| KvDelexHandlerError::BadRequest)?;
 
         let binding = request.get_binding().map_err(|_| KvDelexHandlerError::BadRequest)?;
         let binding = str::from_utf8(&binding.as_bytes()).map_err(|_| KvDelexHandlerError::BadRequest)?;
@@ -280,8 +289,7 @@ async fn handle_kv_delex_ifeq(kv_tx: flume::Sender<KvMessage>, bindings: HashMap
         result_rx.await.map_err(|_| KvDelexHandlerError::RuntimeShutdown)
     }
 
-    let bytes: Bytes = req.into_body().collect().await.unwrap().to_bytes();
-    let kv_delex_response = handler(kv_tx, &bindings, bytes.as_ref()).await;
+    let kv_delex_response = handler(kv_tx, &bindings, req).await;
 
     let mut message = capnp::message::Builder::new_default();
     let response = message.init_root::<abi_kv_capnp::kv_delex_result::Builder>();
@@ -298,9 +306,12 @@ async fn handle_kv_delex_ifeq(kv_tx: flume::Sender<KvMessage>, bindings: HashMap
 }
 
 async fn handle_kv_subscribe(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> http::Response<HttpBody> {
-    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, mut request: &[u8]) -> Result<flume::Receiver<Vec<u8>>, KvSubscriptionHandlerError> {
-        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut request, capnp::message::ReaderOptions::default()).unwrap();
-        let request = request_reader.get_root::<abi_kv_capnp::kv_subscribe_request::Reader>().unwrap();
+    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> Result<flume::Receiver<Vec<u8>>, KvSubscriptionHandlerError> {
+        let bytes: Bytes = req.into_body().collect().await.map_err(|_| KvSubscriptionHandlerError::BadRequest)?.to_bytes();
+        let request_reader = capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), capnp::message::ReaderOptions::default())
+            .map_err(|_| KvSubscriptionHandlerError::BadRequest)?;
+        let request = request_reader.get_root::<abi_kv_capnp::kv_subscribe_request::Reader>()
+            .map_err(|_| KvSubscriptionHandlerError::BadRequest)?;
 
         let binding = request.get_binding().map_err(|_| KvSubscriptionHandlerError::BadRequest)?;
         let binding = str::from_utf8(&binding.as_bytes()).map_err(|_| KvSubscriptionHandlerError::BadRequest)?;
@@ -318,8 +329,7 @@ async fn handle_kv_subscribe(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<
         result_rx.await.map_err(|_| KvSubscriptionHandlerError::RuntimeShutdown)
     }
 
-    let bytes: Bytes = req.into_body().collect().await.unwrap().to_bytes();
-    let subscription = handler(kv_tx, &bindings, bytes.as_ref()).await;
+    let subscription = handler(kv_tx, &bindings, req).await;
 
     match subscription {
         Ok(receiver) => http::Response::new(HttpBody::for_stream(

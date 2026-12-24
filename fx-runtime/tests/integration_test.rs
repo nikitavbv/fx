@@ -1021,6 +1021,17 @@ async fn kv_pubsub() {
 }
 
 #[tokio::test]
+async fn kv_invalid_request_returns_bad_request() {
+    let client = init_fx_server().await;
+
+    assert_eq!(200, client.get("/test/kv/invalid-request/get").send().await.unwrap().status().as_u16());
+    assert_eq!(200, client.get("/test/kv/invalid-request/set").send().await.unwrap().status().as_u16());
+    assert_eq!(200, client.get("/test/kv/invalid-request/publish").send().await.unwrap().status().as_u16());
+    assert_eq!(200, client.get("/test/kv/invalid-request/delex_ifeq").send().await.unwrap().status().as_u16());
+    assert_eq!(200, client.get("/test/kv/invalid-request/subscribe").send().await.unwrap().status().as_u16());
+}
+
+#[tokio::test]
 async fn task_background() {
     let client = init_fx_server().await;
 

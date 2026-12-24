@@ -8,6 +8,7 @@ use {
     stream_reduce::Reduce,
     sha2::{Sha256, Digest},
     base64::prelude::*,
+    fx_types::{capnp, abi_kv_capnp},
     fx_sdk::{
         self as fx,
         handler,
@@ -118,6 +119,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/kv/distributed-lock", get(kv_distributed_lock))
             .route("/test/kv/pubsub/subscribe", get(kv_pubsub_subscribe))
             .route("/test/kv/pubsub/publish", post(kv_pubsub_publish))
+            .route("/test/kv/invalid-request/{endpoint}", get(kv_invalid_request))
             .route("/test/tasks/background/start", post(kv_tasks_background_start))
             .route("/test/tasks/background/status", get(kv_tasks_background_status))
             .route("/test/tasks/background/complete", post(tasks_background_complete))
@@ -732,6 +734,49 @@ async fn kv_simple() -> &'static str {
     assert_eq!(result, "hello kv!");
 
     "ok."
+}
+
+async fn kv_invalid_request(axum::extract::Path(endpoint): axum::extract::Path<String>) -> (StatusCode, String) {
+    let response = match fetch(HttpRequest::post(format!("http://kv.fx.internal/{endpoint}")).unwrap().with_body("not-valid-capnp")).await {
+        Ok(v) => v,
+        Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("{endpoint} failed: {err:?}")),
+    };
+    let status = *response.status();
+    let body = response.bytes().await;
+    let reader = match capnp::serialize::read_message(&mut body.as_slice(), capnp::message::ReaderOptions::default()) {
+        Ok(v) => v,
+        Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("{endpoint} invalid capnp response: {err:?}")),
+    };
+
+    let is_bad_request = match endpoint.as_str() {
+        "get" => status == StatusCode::OK && matches!(
+            reader.get_root::<abi_kv_capnp::kv_get_response::Reader>().ok().and_then(|r| r.get_response().which().ok()),
+            Some(abi_kv_capnp::kv_get_response::response::Which::BadRequest(()))
+        ),
+        "set" => status == StatusCode::OK && matches!(
+            reader.get_root::<abi_kv_capnp::kv_set_response::Reader>().ok().and_then(|r| r.get_response().which().ok()),
+            Some(abi_kv_capnp::kv_set_response::response::Which::BadRequest(()))
+        ),
+        "publish" => status == StatusCode::OK && matches!(
+            reader.get_root::<abi_kv_capnp::kv_publish_result::Reader>().ok().and_then(|r| r.get_result().which().ok()),
+            Some(abi_kv_capnp::kv_publish_result::result::Which::BadRequest(()))
+        ),
+        "delex_ifeq" => status == StatusCode::OK && matches!(
+            reader.get_root::<abi_kv_capnp::kv_delex_result::Reader>().ok().and_then(|r| r.get_result().which().ok()),
+            Some(abi_kv_capnp::kv_delex_result::result::Which::BadRequest(()))
+        ),
+        "subscribe" => status == StatusCode::BAD_REQUEST && matches!(
+            reader.get_root::<abi_kv_capnp::kv_subscribe_error::Reader>().ok().and_then(|r| r.get_error().which().ok()),
+            Some(abi_kv_capnp::kv_subscribe_error::error::Which::BadRequest(()))
+        ),
+        other => return (StatusCode::BAD_REQUEST, format!("unknown endpoint: {other}")),
+    };
+
+    if is_bad_request {
+        (StatusCode::OK, "ok.".to_owned())
+    } else {
+        (StatusCode::INTERNAL_SERVER_ERROR, format!("{endpoint} did not return BadRequest (status={status})"))
+    }
 }
 
 async fn kv_distributed_lock() -> &'static str {
