@@ -2208,6 +2208,174 @@ async fn redeploy_cleans_up_old_deployment() {
         .unwrap();
 }
 
+#[tokio::test]
+async fn redeploying_function_replaces_cron_schedule() {
+    let base_dir = std::path::Path::new("/tmp/fx/cron-redeploy");
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(base_dir.join("sql")).unwrap();
+
+    let server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8096 },
+        },
+        workers: Some(1),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: Some(SqlConfig {
+            path: base_dir.join("sql"),
+        }),
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9016 }),
+    }).start().unwrap();
+
+    let wasm = fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap();
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new(base_dir.join("functions/test-app.fx.yaml"))
+            .with_code_inline(wasm.clone())
+            .with_trigger_http(None)
+            .with_trigger_cron("job".to_owned(), "* * * * * *".to_owned())
+            .with_binding_sql_config(SqlBindingConfig::new("cron-test".to_owned(), "cron-test".to_owned(), false))
+    ).await.unwrap();
+
+    let client = reqwest::Client::new();
+    let mut initial_runs = 0u64;
+    for _ in 0..50 {
+        if let Ok(response) = client.get("http://127.0.0.1:8096/test/cron").send().await && response.status().is_success() {
+            if let Ok(count) = response.text().await.unwrap().parse::<u64>() && count >= 1 {
+                initial_runs = count;
+                break;
+            }
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(initial_runs >= 1, "cron job never ran before redeploy");
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new(base_dir.join("functions/test-app.fx.yaml"))
+            .with_code_inline(wasm)
+            .with_trigger_http(None)
+            .with_binding_sql_config(SqlBindingConfig::new("cron-test".to_owned(), "cron-test".to_owned(), false))
+    ).await.unwrap();
+
+    sleep(Duration::from_millis(300)).await;
+    let count_after_redeploy: u64 = client
+        .get("http://127.0.0.1:8096/test/cron")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    sleep(Duration::from_millis(2500)).await;
+    let count_later: u64 = client
+        .get("http://127.0.0.1:8096/test/cron")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    assert_eq!(
+        count_after_redeploy,
+        count_later,
+        "cron job kept running after being removed on redeploy ({count_after_redeploy} -> {count_later})"
+    );
+}
+
+#[tokio::test]
+async fn deleting_definition_stops_cron_tasks() {
+    let base_dir = std::path::Path::new("/tmp/fx/cron-delete");
+    let functions_dir = base_dir.join("functions");
+
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&functions_dir).unwrap();
+
+    fs::copy("../target/wasm32-unknown-unknown/release/fx_test_app.wasm", functions_dir.join("app.wasm")).unwrap();
+    fs::write(
+        functions_dir.join("app.fx.yaml"),
+        "triggers:\n  http:\n  - {}\n  cron:\n  - id: job\n    schedule: '* * * * * *'\n    endpoint: '/'\n",
+    ).unwrap();
+
+    let _server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8097 },
+        },
+        workers: Some(1),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: true, port: 9017 }),
+    }).start().unwrap();
+
+    let client = reqwest::Client::new();
+    let metric_prefix = "cron_task_iteration_delay_seconds{task=\"app::job\"} ";
+
+    let mut ran = false;
+    for _ in 0..50 {
+        if let Ok(response) = client.get("http://127.0.0.1:9017/metrics").send().await && response.status().is_success() {
+            let body = response.text().await.unwrap();
+            if body.lines().any(|line| line.starts_with(metric_prefix)) {
+                ran = true;
+                break;
+            }
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ran, "cron task never ran before definition was deleted");
+
+    fs::remove_file(functions_dir.join("app.fx.yaml")).unwrap();
+
+    let mut removed = false;
+    for _ in 0..30 {
+        sleep(Duration::from_millis(100)).await;
+        if let Ok(response) = client.get("http://127.0.0.1:8097/").send().await && response.status().as_u16() == 502 {
+            removed = true;
+            break;
+        }
+    }
+    assert!(removed, "deleted function was not removed");
+
+    sleep(Duration::from_millis(300)).await;
+    let metrics_before = client.get("http://127.0.0.1:9017/metrics").send().await.unwrap().text().await.unwrap();
+    let value_before: f64 = metrics_before
+        .lines()
+        .find_map(|line| line.strip_prefix(metric_prefix))
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    sleep(Duration::from_millis(2500)).await;
+    let metrics_after = client.get("http://127.0.0.1:9017/metrics").send().await.unwrap().text().await.unwrap();
+    let value_after: f64 = metrics_after
+        .lines()
+        .find_map(|line| line.strip_prefix(metric_prefix))
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    assert_eq!(
+        value_before,
+        value_after,
+        "cron task kept firing after function definition was deleted ({value_before} -> {value_after})"
+    );
+}
+
 async fn init_fx_server() -> TestClient {
     static TEST_SERVER: OnceLock<TestServer> = OnceLock::new();
 
