@@ -235,6 +235,12 @@ impl DefinitionsMonitor {
     pub(crate) fn remove_function(&self, function_id: FunctionId) {
         info!("removing function: {:?}", function_id.as_string());
         self.runtime_state.remove_function(&function_id);
+        if self.cron_tx.send(CronMessage::ScheduleSet {
+            function_id: function_id.clone(),
+            schedule: Vec::new(),
+        }).is_err() {
+            warn!("failed to remove cron schedule for {:?} because cron task shut down", function_id.as_string());
+        }
         for worker in self.workers_tx.iter() {
             if worker.send(WorkerMessage::RemoveFunction { function_id: function_id.clone(), on_ready: None }).is_err() {
                 warn!("failed to remove function {:?} because worker shut down", function_id.as_string());
@@ -410,7 +416,7 @@ impl DefinitionsMonitor {
             .collect();
         self.runtime_state.set_cron_tasks(function_id.clone(), cron_task_infos);
 
-        self.cron_tx.send_async(CronMessage::ScheduleAdd {
+        self.cron_tx.send_async(CronMessage::ScheduleSet {
             function_id,
             schedule: cron_triggers,
         }).await.map_err(|_| ApplyConfigError::CronTaskShutdown)

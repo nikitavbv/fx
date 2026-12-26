@@ -30,7 +30,7 @@ pub enum CronTaskEvent {
 }
 
 pub(crate) enum CronMessage {
-    ScheduleAdd {
+    ScheduleSet {
         function_id: FunctionId,
         schedule: Vec<CronTrigger>,
     },
@@ -104,15 +104,16 @@ pub(crate) fn run_cron_task(
                     };
 
                     match message {
-                        CronMessage::ScheduleAdd { function_id, schedule } => {
-                            tasks = schedule.into_iter().map(|trigger| CronTask {
+                        CronMessage::ScheduleSet { function_id, schedule } => {
+                            tasks.retain(|task| task.function_id != function_id);
+                            tasks.extend(schedule.into_iter().map(|trigger| CronTask {
                                 name: trigger.name,
                                 task_id: trigger.id,
                                 function_id: function_id.clone(),
                                 schedule: trigger.schedule,
                                 endpoint: trigger.endpoint,
                                 timeout: trigger.timeout,
-                            }).chain(tasks.into_iter()).collect();
+                            }));
                         },
                     }
 
