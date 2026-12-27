@@ -2376,6 +2376,161 @@ async fn deleting_definition_stops_cron_tasks() {
     );
 }
 
+#[tokio::test]
+async fn redeploying_function_closes_old_sql_connections() {
+    let base_dir = std::path::Path::new("/tmp/fx/sql-redeploy-leak");
+    let sql_dir = base_dir.join("sql");
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&sql_dir).unwrap();
+
+    let server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8098 },
+        },
+        workers: Some(2),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: Some(SqlConfig {
+            path: sql_dir.clone(),
+        }),
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9018 }),
+    }).start().unwrap();
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new(base_dir.join("functions/test-app.fx.yaml"))
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+            .with_trigger_http(None)
+            .with_binding_sql_config(SqlBindingConfig::new("app".to_owned(), "redeploy-old".to_owned(), false))
+    ).await.unwrap();
+
+    let client = reqwest::Client::new();
+    let response = client.get("http://127.0.0.1:8098/test/sql/simple").send().await.unwrap();
+    assert_eq!(200, response.status().as_u16());
+    assert_eq!("52", response.text().await.unwrap());
+
+    let db_path = sql_dir.join("redeploy-old.sqlite");
+    assert!(is_sqlite_db_open(&db_path), "expected sqlite connection to be open");
+
+    let slow1 = tokio::spawn(async {
+        reqwest::Client::new().get("http://127.0.0.1:8098/test/sql/slow").send().await.unwrap()
+    });
+    let slow2 = tokio::spawn(async {
+        reqwest::Client::new().get("http://127.0.0.1:8098/test/sql/slow").send().await.unwrap()
+    });
+    sleep(Duration::from_millis(100)).await;
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new(base_dir.join("functions/test-app.fx.yaml"))
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app_rpc.wasm").unwrap())
+            .with_trigger_http(None)
+    ).await.unwrap();
+
+    let slow1_response = slow1.await.unwrap();
+    assert_eq!(200, slow1_response.status().as_u16());
+    assert_eq!("ok.\n", slow1_response.text().await.unwrap());
+
+    let slow2_response = slow2.await.unwrap();
+    assert_eq!(200, slow2_response.status().as_u16());
+    assert_eq!("ok.\n", slow2_response.text().await.unwrap());
+
+    let mut closed = false;
+    for _ in 0..40 {
+        if !is_sqlite_db_open(&db_path) {
+            closed = true;
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(closed, "old sqlite connections were leaked after redeploy ({db_path:?} still open)");
+}
+
+#[tokio::test]
+async fn deleting_definition_closes_sql_connections() {
+    let base_dir = std::path::Path::new("/tmp/fx/sql-delete-leak");
+    let functions_dir = base_dir.join("functions");
+    let sql_dir = base_dir.join("sql");
+
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&functions_dir).unwrap();
+    fs::create_dir_all(&sql_dir).unwrap();
+
+    fs::copy("../target/wasm32-unknown-unknown/release/fx_test_app.wasm", functions_dir.join("app.wasm")).unwrap();
+    fs::write(
+        functions_dir.join("app.fx.yaml"),
+        "triggers:\n  http:\n  - {}\nbindings:\n  sql:\n  - id: app\n    database_id: delete-old\n",
+    ).unwrap();
+
+    let _server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8099 },
+        },
+        workers: Some(2),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: Some(SqlConfig {
+            path: sql_dir.clone(),
+        }),
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9019 }),
+    }).start().unwrap();
+
+    let client = reqwest::Client::new();
+    let mut response = None;
+    for _ in 0..500 {
+        if let Ok(v) = client.get("http://127.0.0.1:8099/test/sql/simple").send().await {
+            response = Some(v);
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    let response = response.expect("server did not start listening on port 8099");
+    assert_eq!(200, response.status().as_u16());
+    assert_eq!("52", response.text().await.unwrap());
+
+    let db_path = sql_dir.join("delete-old.sqlite");
+    assert!(is_sqlite_db_open(&db_path), "expected sqlite connection to be open");
+
+    fs::remove_file(functions_dir.join("app.fx.yaml")).unwrap();
+
+    let mut removed = false;
+    for _ in 0..30 {
+        sleep(Duration::from_millis(100)).await;
+        if let Ok(response) = client.get("http://127.0.0.1:8099/").send().await && response.status().as_u16() == 502 {
+            removed = true;
+            break;
+        }
+    }
+    assert!(removed, "deleted function was not removed");
+
+    let mut closed = false;
+    for _ in 0..40 {
+        if !is_sqlite_db_open(&db_path) {
+            closed = true;
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(closed, "sqlite connections were leaked after deleting function definition ({db_path:?} still open)");
+}
+
+fn is_sqlite_db_open(path: &std::path::Path) -> bool {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.query_row("pragma journal_mode = delete", [], |row| row.get::<_, String>(0))
+        .map(|mode| mode != "delete")
+        .unwrap_or(true)
+}
+
 async fn init_fx_server() -> TestClient {
     static TEST_SERVER: OnceLock<TestServer> = OnceLock::new();
 

@@ -1,5 +1,6 @@
 use {
     std::hash::{DefaultHasher, Hasher, Hash},
+    tracing::debug,
     super::{SqlMessage, SqlMigrateMessage}
 };
 
@@ -28,5 +29,14 @@ impl SqlController {
             hasher.finish()
         } % self.sql_thread_tx.len() as u64;
         self.sql_thread_tx[shard_id as usize].send(SqlMessage::Migrate(message)).map_err(|_| ())
+    }
+
+    pub(crate) fn close_connection(&self, connection_id: String) {
+        for tx in &self.sql_thread_tx {
+            if tx.send(SqlMessage::Close { connection_id: connection_id.clone() }).is_err() {
+                debug!("failed to close sql connection {connection_id:?} because sql worker shut down");
+                break;
+            }
+        }
     }
 }

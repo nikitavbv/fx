@@ -7,7 +7,10 @@ use {
         triggers::http::HttpBody,
         resources::future::{FunctionBackgroundTask, FunctionResponseFuture, FunctionResponseFuturePollProgress},
         function::instance::{RuntimeServices, InstanceBindings, function_response_poll::FunctionResponsePollError},
-        tasks::management::{ManagementMessage, RequestEvent, RequestEventMessage, runtime_state::RequestStage},
+        tasks::{
+            management::{ManagementMessage, RequestEvent, RequestEventMessage, runtime_state::RequestStage},
+            sql::SqlController,
+        },
     },
     super::instance::{FunctionInstanceState, FunctionInstance, FunctionInstanceInitError},
 };
@@ -21,6 +24,28 @@ pub(crate) struct FunctionDeploymentId {
 impl FunctionDeploymentId {
     pub(crate) fn new(id: u64) -> Self {
         Self { id }
+    }
+}
+
+pub(crate) struct DeploymentDropGuard {
+    sql_controller: SqlController,
+    sql_connection_ids: Vec<String>,
+}
+
+impl DeploymentDropGuard {
+    fn new(sql_controller: SqlController, sql_connection_ids: Vec<String>) -> Self {
+        Self {
+            sql_controller,
+            sql_connection_ids,
+        }
+    }
+}
+
+impl Drop for DeploymentDropGuard {
+    fn drop(&mut self) {
+        for connection_id in self.sql_connection_ids.drain(..) {
+            self.sql_controller.close_connection(connection_id);
+        }
     }
 }
 
@@ -40,6 +65,11 @@ impl FunctionDeployment {
         module: wasmtime::Module,
         bindings: InstanceBindings,
     ) -> Result<Self, DeploymentInitError> {
+        let deployment_guard = Rc::new(DeploymentDropGuard::new(
+            runtime_services.sql.clone(),
+            bindings.sql.values().map(|v| v.connection_id.clone()).collect(),
+        ));
+
         fn add_imported_function<Params, Args>(linker: &mut wasmtime::Linker<FunctionInstanceState>, name: &'static str, func: impl wasmtime::IntoFunc<FunctionInstanceState, Params, Args>) -> Result<(), DeploymentInitError> {
             linker.func_wrap("fx", name, func)
                 .map(|_| ())
@@ -129,6 +159,7 @@ impl FunctionDeployment {
             function_id.clone(),
             instance_template,
             bindings,
+            deployment_guard,
         );
 
         let instance = template.instantiate().await.map_err(|err| match err {
@@ -396,6 +427,7 @@ struct FunctionTemplate {
     function_id: FunctionId,
     instance_template: wasmtime::InstancePre<FunctionInstanceState>,
     bindings: InstanceBindings,
+    deployment_guard: Rc<DeploymentDropGuard>,
 }
 
 impl FunctionTemplate {
@@ -406,6 +438,7 @@ impl FunctionTemplate {
         function_id: FunctionId,
         instance_template: wasmtime::InstancePre<FunctionInstanceState>,
         bindings: InstanceBindings,
+        deployment_guard: Rc<DeploymentDropGuard>,
     ) -> Self {
         Self {
             wasmtime,
@@ -414,6 +447,7 @@ impl FunctionTemplate {
             function_id,
             instance_template,
             bindings,
+            deployment_guard,
         }
     }
 
@@ -425,6 +459,7 @@ impl FunctionTemplate {
             self.function_id.clone(),
             &self.instance_template,
             self.bindings.clone(),
+            self.deployment_guard.clone(),
         ).await
     }
 }

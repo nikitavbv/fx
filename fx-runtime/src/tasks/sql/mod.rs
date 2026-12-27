@@ -19,6 +19,9 @@ pub(crate) enum SqlMessage {
     Migrate(SqlMigrateMessage),
     Exec(SqlExecMessage),
     Batch(SqlBatchMessage),
+    Close {
+        connection_id: String,
+    },
 }
 
 #[derive(Debug)]
@@ -84,10 +87,11 @@ pub(crate) enum SqlTaskBatchError {
     RuntimeError,
 }
 
-pub(crate) fn run_sql_task(databases_path: PathBuf, sql_rx: flume::Receiver<SqlMessage>, sql_thread_rx: flume::Receiver<SqlMessage>) {
+pub(crate) fn run_sql_task(databases_path: PathBuf, worker_count: usize, sql_rx: flume::Receiver<SqlMessage>, sql_thread_rx: flume::Receiver<SqlMessage>) {
     use rusqlite::types::ValueRef;
 
     let mut connections = HashMap::<String, rusqlite::Connection>::new();
+    let mut pending_closes = HashMap::<String, usize>::new();
 
     if !databases_path.exists() && let Err(err) = std::fs::create_dir_all(&databases_path) {
         error!("failed to create directory for databases: {err:?}. Stopping sql task.");
@@ -97,11 +101,23 @@ pub(crate) fn run_sql_task(databases_path: PathBuf, sql_rx: flume::Receiver<SqlM
     let mut messages = Box::pin(futures::stream::select(sql_rx.stream(), sql_thread_rx.stream()));
 
     while let Some(msg) = futures::executor::block_on(messages.next()) {
-        let binding = match &msg {
-            SqlMessage::Exec(v) => &v.binding,
-            SqlMessage::Batch(v) => &v.binding,
-            SqlMessage::Migrate(v) => &v.binding,
+        let (binding, response_closed) = match &msg {
+            SqlMessage::Exec(v) => (&v.binding, v.response.is_closed()),
+            SqlMessage::Batch(v) => (&v.binding, v.response.is_closed()),
+            SqlMessage::Migrate(v) => (&v.binding, v.response.is_closed()),
+            SqlMessage::Close { connection_id } => {
+                let closes = pending_closes.entry(connection_id.clone()).or_insert(0);
+                *closes += 1;
+                if *closes >= worker_count {
+                    connections.remove(connection_id);
+                    pending_closes.remove(connection_id);
+                }
+                continue;
+            },
         };
+        if response_closed {
+            continue;
+        }
         let connection_id = binding.connection_id.clone();
         let busy_timeout = binding.busy_timeout;
 
@@ -406,6 +422,7 @@ pub(crate) fn run_sql_task(databases_path: PathBuf, sql_rx: flume::Receiver<SqlM
                 // error here means that request was cancelled and can be ignored
                 let _ = msg.response.send(response);
             },
+            SqlMessage::Close { .. } => {},
         }
     }
 }

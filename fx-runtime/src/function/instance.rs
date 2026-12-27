@@ -22,7 +22,7 @@ use {
         },
         triggers::http::HttpBody,
     },
-    super::FunctionId,
+    super::{FunctionId, deployment::DeploymentDropGuard},
     self::store_lock::StoreLockAcquireError,
 };
 
@@ -43,6 +43,7 @@ pub(crate) struct FunctionInstance {
     fn_function_response_drop: wasmtime::TypedFunc<u64, ()>,
     // triggers:
     fn_handler: wasmtime::TypedFunc<u64, u64>,
+    _deployment_guard: Rc<DeploymentDropGuard>,
 }
 
 impl FunctionInstance {
@@ -53,6 +54,7 @@ impl FunctionInstance {
         function_id: FunctionId,
         instance_template: &wasmtime::InstancePre<FunctionInstanceState>,
         bindings: InstanceBindings,
+        deployment_guard: Rc<DeploymentDropGuard>,
     ) -> Result<Rc<Self>, FunctionInstanceInitError> {
         let mut store = wasmtime::Store::new(wasmtime, FunctionInstanceState::new(
             runtime_services,
@@ -116,6 +118,7 @@ impl FunctionInstance {
             fn_function_response_poll,
             fn_function_response_drop,
             fn_handler,
+            _deployment_guard: deployment_guard,
         });
 
         instance.store.lock().await.data_mut().self_instance = send_wrapper::SendWrapper::new(Rc::downgrade(&instance));
