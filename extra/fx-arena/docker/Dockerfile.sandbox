@@ -40,4 +40,4 @@ ENV CARGO_NET_OFFLINE=true
 USER arena
 WORKDIR /workspace
 
-ENTRYPOINT ["/bin/sh", "-c", "socat TCP-LISTEN:18081,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/fx-arena/llm.sock & exec pi --agent-dir /run/fx-arena/pi-agent --offline --no-extensions --no-mcp --no-skills --no-context-files -p -- \"$(cat /run/fx-arena/prompt.md)\""]
+ENTRYPOINT ["/bin/sh", "-c", "socat TCP-LISTEN:18081,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/fx-arena/llm.sock & exec pi --agent-dir /run/fx-arena/pi-agent --offline --no-extensions --no-mcp --no-skills --no-context-files -- \"$(cat /run/fx-arena/prompt.md)\""]

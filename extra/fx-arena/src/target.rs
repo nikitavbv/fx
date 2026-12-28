@@ -507,6 +507,7 @@ pub async fn run_sandbox_pi(
         .args([
             "run",
             "--rm",
+            "-it",
             "--network",
             network_name,
             "--cap-drop",
@@ -517,6 +518,10 @@ pub async fn run_sandbox_pi(
             "256",
             "--memory",
             "4g",
+            "-e",
+            "TERM=xterm-256color",
+            "-e",
+            "COLORTERM=truecolor",
             "-e",
             "FX_ARENA_SOCKET=/run/fx-arena/arena.sock",
             "-v",
