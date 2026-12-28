@@ -4,6 +4,10 @@ use {
     tracing::{debug, error},
     tokio::sync::oneshot,
     thiserror::Error,
+    rusqlite::{
+        hooks::{AuthAction, AuthContext, Authorization},
+        limits::Limit,
+    },
     crate::{
         definitions::bindings::{SqlBindingConfig, SqlBindingConfigLocation},
         effects::sql::{SqlValue, SqlQueryExecutionError, SqlRow},
@@ -162,6 +166,24 @@ pub(crate) fn run_sql_task(databases_path: PathBuf, worker_count: usize, sql_rx:
                     })
                     .and_then(|connection| {
                         try_pragma_update(&connection, "synchronous", "NORMAL")?;
+                        Ok(connection)
+                    })
+                    .and_then(|connection| {
+                        connection.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0).map_err(|err| {
+                            error!("failed to set sqlite attach limit: {err:?}");
+                            SqlConnectionInitError::RuntimeError
+                        })?;
+                        connection
+                            .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                                AuthAction::Attach { .. } | AuthAction::Detach { .. } => {
+                                    Authorization::Deny
+                                }
+                                _ => Authorization::Allow,
+                            }))
+                            .map_err(|err| {
+                                error!("failed to set sqlite authorizer: {err:?}");
+                                SqlConnectionInitError::RuntimeError
+                            })?;
                         Ok(connection)
                     });
 

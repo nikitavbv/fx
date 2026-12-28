@@ -72,6 +72,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/http/body", post(test_http_body))
             .route("/test/http/pending-forever", get(test_pending_forever))
             .route("/test/sql/simple", get(test_sql_simple))
+            .route("/test/sql/attach-isolation", get(test_sql_attach_isolation))
             .route("/test/sql/migrate", get(test_sql_migrate))
             .route("/test/sql/slow", get(test_sql_slow))
             .route("/test/sql/contention/setup", get(test_sql_contention_setup))
@@ -186,6 +187,19 @@ async fn test_sql_simple() -> String {
     let res: u64 = database.exec(SqlQuery::new("select sum(v) from test_sql_simple")).await.unwrap().into_rows().first().unwrap().columns.first().unwrap().try_into().unwrap();
     database.exec(SqlQuery::new("drop table test_sql_simple")).await.unwrap();
     res.to_string()
+}
+
+async fn test_sql_attach_isolation() -> (StatusCode, String) {
+    let target = fx::sql("attach-target");
+    target.exec(SqlQuery::new("create table if not exists secrets (id integer primary key, val text not null)")).await.unwrap();
+    target.exec(SqlQuery::new("insert or replace into secrets (id, val) values (1, 'tenant-a-secret')")).await.unwrap();
+
+    let source = fx::sql("attach-source");
+    match source.exec(SqlQuery::new("attach database '/tmp/fx/sql/attach-target.sqlite' as other")).await {
+        Err(SqlError::StatementError(msg)) if msg.contains("not authorized") => (StatusCode::OK, "blocked".to_owned()),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, format!("unexpected error: {err:?}")),
+        Ok(_) => (StatusCode::INTERNAL_SERVER_ERROR, "attach succeeded".to_owned()),
+    }
 }
 
 async fn test_sql_migrate() -> String {

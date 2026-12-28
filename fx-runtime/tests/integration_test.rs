@@ -198,6 +198,16 @@ async fn sql_batch_rollback() {
     assert_eq!("rollback verified", text);
 }
 
+#[tokio::test]
+async fn sql_attach_isolation() {
+    let client = init_fx_server().await;
+    let response = client.get("/test/sql/attach-isolation").send().await.unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert!(status.is_success(), "Expected success but got: {}", text);
+    assert_eq!("blocked", text);
+}
+
 /// This test verifies that database behaves correctly in a simple contention scenario:
 /// - we have one expensive write query
 /// - we have a lot of inexpensive reads
@@ -2619,6 +2629,8 @@ async fn init_fx_server() -> TestClient {
                             )
                             .with_binding_sql_config(SqlBindingConfig::new("migration-sql-error".to_owned(), "migration-sql-error".to_owned(), true))
                             .with_binding_sql_config(SqlBindingConfig::new("sql-migrations-hang-test".to_owned(), "sql-migrations-hang-test".to_owned(), true))
+                            .with_binding_sql_config(SqlBindingConfig::new("attach-target".to_owned(), "attach-target".to_owned(), false))
+                            .with_binding_sql_config(SqlBindingConfig::new("attach-source".to_owned(), "attach-source".to_owned(), false))
                             .with_binding_function(FunctionBindingConfig::new(
                                 "function-rpc".to_owned(),
                                 "test-app-rpc".to_owned(),
