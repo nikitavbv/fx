@@ -6,6 +6,8 @@ members = [
     "fx-types",
 
     "extra/fx-macro",
+    "extra/fx-arena",
+    "extra/fx-arena/apps/workload",
 
     "apps/fx-app-demo",
     "apps/fx-app-mocks",

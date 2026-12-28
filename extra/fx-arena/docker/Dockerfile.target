@@ -1,0 +1,19 @@
+FROM rust:1.96-slim-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends capnproto pkg-config && rm -rf /var/lib/apt/lists/*
+RUN rustup target add wasm32-unknown-unknown
+
+WORKDIR /src
+COPY . .
+
+RUN cargo build --release --locked -p fx-runtime
+RUN cargo build --release --locked --target wasm32-unknown-unknown -p fx-arena-workload
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends socat ca-certificates && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/target/release/fx-runtime /usr/local/bin/fx-runtime
+COPY --from=builder /src/target/wasm32-unknown-unknown/release/fx_arena_workload.wasm /opt/fx-arena/workload.wasm
+
+ENTRYPOINT ["/bin/sh", "-c", "socat UNIX-LISTEN:/run/fx-target/http.sock,fork,reuseaddr,mode=666 TCP:127.0.0.1:8080 & exec /usr/local/bin/fx-runtime serve /var/lib/fx/fx.yaml"]

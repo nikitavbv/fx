@@ -1,0 +1,42 @@
+FROM rust:1.96-slim-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    capnproto \
+    cmake \
+    curl \
+    gnupg \
+    pkg-config \
+    python3 \
+    ripgrep \
+    socat \
+    wabt \
+    && mkdir -p /etc/apt/keyrings \
+    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > /etc/apt/sources.list.d/nodesource.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends nodejs \
+    && npm install -g @earendil-works/pi-coding-agent@1.11.0 \
+    && rm -rf /var/lib/apt/lists/* /root/.npm
+
+RUN rustup target add wasm32-unknown-unknown
+
+WORKDIR /tmp/fx-build
+COPY . .
+RUN cargo build --release --locked -p fx-arena \
+    && cp target/release/fx-arena /usr/local/bin/fx-arena \
+    && cargo fetch --locked \
+    && rm -rf /tmp/fx-build
+
+RUN useradd -m -u 1000 arena \
+    && chown -R arena:arena /usr/local/cargo \
+    && chmod -R a+rX /usr/local/rustup \
+    && mkdir -p /workspace /run/fx-arena \
+    && chown arena:arena /workspace
+
+ENV CARGO_NET_OFFLINE=true
+
+USER arena
+WORKDIR /workspace
+
+ENTRYPOINT ["/bin/sh", "-c", "socat TCP-LISTEN:18081,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/fx-arena/llm.sock & exec pi --agent-dir /run/fx-arena/pi-agent --offline --no-extensions --no-mcp --no-skills --no-context-files -p -- \"$(cat /run/fx-arena/prompt.md)\""]
