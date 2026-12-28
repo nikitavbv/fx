@@ -5,17 +5,6 @@ use {
 };
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum RequestStage {
-    Started,
-    InstanceReady,
-    HttpBodyReady,
-    FunctionResponsePolling,
-    FunctionResponseReady,
-    BackgroundTasksSpawned,
-    ResultFutureCreated,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub(crate) enum FunctionResponsePollState {
     NewPollCallCreated,
     PollStarted,
@@ -52,8 +41,6 @@ pub struct InFlightRequest {
     pub request_id: String,
     pub function_id: FunctionId,
     pub started_at: DateTime<Utc>,
-    pub stage: RequestStage,
-    pub stage_changed_at: DateTime<Utc>,
     pub poll_calls: u64,
     pub poll_state: Option<FunctionResponsePollState>,
     pub poll_state_changed_at: Option<DateTime<Utc>>,
@@ -119,14 +106,10 @@ impl RuntimeState {
     }
 
     pub fn request_started(&self, request_id: String, function_id: FunctionId) {
-        let now = Utc::now();
-
         self.in_flight_requests.borrow_mut().push(InFlightRequest {
             request_id,
             function_id,
-            started_at: now,
-            stage: RequestStage::Started,
-            stage_changed_at: now,
+            started_at: Utc::now(),
             poll_calls: 0,
             poll_state: None,
             poll_state_changed_at: None,
@@ -134,15 +117,6 @@ impl RuntimeState {
             last_wake_at: None,
             last_woken_resource: None,
         });
-    }
-
-    pub fn request_progress(&self, request_id: &str, stage: RequestStage) {
-        let mut requests = self.in_flight_requests.borrow_mut();
-
-        if let Some(request) = requests.iter_mut().find(|request| request.request_id == request_id) {
-            request.stage = stage;
-            request.stage_changed_at = Utc::now();
-        }
     }
 
     pub fn request_polled(&self, request_id: &str, state: FunctionResponsePollState) {

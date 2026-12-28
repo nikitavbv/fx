@@ -18,7 +18,6 @@ use {
         resources::{
             FunctionResourceId,
             FunctionResources,
-            resource::FetchRequestHeaderResourceKey,
         },
         triggers::http::HttpBody,
     },
@@ -323,9 +322,8 @@ pub(crate) mod invoke_http_trigger {
     }
 
     impl FunctionInstance {
-        pub(crate) fn invoke_http_trigger(self: &Rc<Self>, resource_id: &FetchRequestHeaderResourceKey) -> impl Future<Output = Result<FunctionResourceId, InvokeError>> + 'static {
+        pub(crate) fn invoke_http_trigger(self: &Rc<Self>, header: http::Request<()>, body: Option<HttpBody>) -> impl Future<Output = Result<FunctionResourceId, InvokeError>> + 'static {
             let instance = self.clone();
-            let resource_id = resource_id.clone();
 
             UncancellableWasmCall::new(move |started, cancelled| async move {
                 let mut store = tokio::select! {
@@ -334,6 +332,10 @@ pub(crate) mod invoke_http_trigger {
                         error!("invoke_http_trigger: timeout when acquiring store lock");
                         return Err(InvokeError::Busy);
                     },
+                };
+                let resource_id = {
+                    let data = store.data_mut();
+                    data.resource_set.fetch_request_headers.insert(http::Request::from_parts(header.into_parts().0, body.map(|v| data.resource_set.http_bodies.insert(v))))
                 };
                 store.set_epoch_deadline(SCHEDULING_YIELD_INTERVALS);
                 started.set(true);

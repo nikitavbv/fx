@@ -8,7 +8,7 @@ use {
     crate::{
         tasks::{
             sql::SqlController,
-            management::{ManagementMessage, MetricsFlushMessage},
+            management::{ManagementMessage, MetricsFlushMessage, ResourceCounts},
             kv::KvMessage,
             blob::BlobMessage,
         },
@@ -24,6 +24,7 @@ use {
 };
 
 pub(crate) struct WorkerConfig {
+    pub(crate) worker_id: usize,
     pub(crate) core_id: Option<usize>,
     pub(crate) port: u16,
     pub(crate) messages_rx: flume::Receiver<WorkerMessage>,
@@ -565,10 +566,7 @@ mod worker_handle_metrics_flush {
             .collect::<Vec<_>>();
 
         let mut function_metrics = HashMap::<FunctionId, FunctionMetricsDelta, _>::new();
-        let mut resource_count_fetch_result_futures = HashMap::new();
-        let mut resource_count_fetch_results = HashMap::new();
-        let mut resource_count_http_bodies = HashMap::new();
-        let mut resource_count_http_frames = HashMap::new();
+        let mut resource_counts = HashMap::<FunctionId, ResourceCounts>::new();
 
         for (function_id, instance) in instances {
             let instance = instance.borrow();
@@ -578,11 +576,14 @@ mod worker_handle_metrics_flush {
             };
             let state = store.data_mut();
 
-            // collect runtime metrics
-            *resource_count_fetch_result_futures.entry(function_id.clone()).or_insert(0) += state.resource_set.fetch_result_futures.len() as u64;
-            *resource_count_fetch_results.entry(function_id.clone()).or_insert(0) += state.resource_set.fetch_results.len() as u64;
-            *resource_count_http_bodies.entry(function_id.clone()).or_insert(0) += state.resource_set.http_bodies.len() as u64;
-            *resource_count_http_frames.entry(function_id.clone()).or_insert(0) += state.resource_set.http_frames.len() as u64;
+            let counts = resource_counts.entry(function_id.clone()).or_default();
+            counts.bytes += state.resource_set.bytes.len() as u64;
+            counts.fetch_request_headers += state.resource_set.fetch_request_headers.len() as u64;
+            counts.unit_futures += state.resource_set.unit_futures.len() as u64;
+            counts.fetch_result_futures += state.resource_set.fetch_result_futures.len() as u64;
+            counts.fetch_results += state.resource_set.fetch_results.len() as u64;
+            counts.http_bodies += state.resource_set.http_bodies.len() as u64;
+            counts.http_frames += state.resource_set.http_frames.len() as u64;
 
             // collect function metrics
             let metrics_delta = state.metrics.flush_delta();
@@ -598,11 +599,9 @@ mod worker_handle_metrics_flush {
         }
 
         worker.management_tx.send(ManagementMessage::WorkerMetrics(MetricsFlushMessage {
+            worker_id: worker.worker_id,
             function_metrics,
-            resource_count_fetch_result_futures,
-            resource_count_fetch_results,
-            resource_count_http_bodies,
-            resource_count_http_frames,
+            resource_counts,
         })).map_err(|_| MetricsFlushError::ManagementChannelClosed)?;
 
         Ok(())

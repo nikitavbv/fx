@@ -194,6 +194,15 @@ pub(super) fn fx_fetch_request_header_serialize_handler(mut caller: wasmtime::Ca
     }) as u64
 }
 
+pub(super) fn fx_fetch_request_header_drop_handler(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64) {
+    let resource_set = &mut caller.data_mut().resource_set;
+    if let Some(fetch_request_header) = resource_set.fetch_request_headers.remove(FetchRequestHeaderResourceKey::from(resource_id))
+        && let Some(body_resource_id) = fetch_request_header.into_body()
+    {
+        resource_set.http_bodies.remove(body_resource_id);
+    }
+}
+
 pub(super) fn fx_bytes_len_handler(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64, ptr: u64) -> u64 {
     let len = match caller.data_mut().resource_set.bytes.get(resource_id.into()) {
         Some(v) => v.len(),

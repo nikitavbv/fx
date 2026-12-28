@@ -124,7 +124,7 @@ impl HttpRequest {
     }
 
     pub fn with_body(mut self, body: impl IntoHttpBody) -> Self {
-        self.request_data_mut().body = Some(body.into_http_body().into_inner());
+        self.request_data_mut().body = Some(body.into_http_body());
         self
     }
 
@@ -136,7 +136,7 @@ impl HttpRequest {
     }
 
     pub fn body(&mut self) -> Option<HttpBody> {
-        self.request_data_mut().read_body().map(|v| HttpBody(v))
+        self.request_data_mut().read_body()
     }
 
     #[allow(dead_code)]
@@ -187,11 +187,8 @@ impl FetchRequestHeaderResource {
                     .collect(),
                 body: match request.get_body().unwrap().get_body().which().unwrap() {
                     abi_http_capnp::http_body::body::Which::Empty(_) => None,
-                    abi_http_capnp::http_body::body::Which::Bytes(v) => {
-                        let data = v.unwrap().to_vec();
-                        Some(HttpBodyInner::Stream(futures::stream::once(async move { Ok(Bytes::from(data)) }).boxed()))
-                    },
-                    abi_http_capnp::http_body::body::Which::HostResource(resource_id) => Some(HttpBodyInner::HostResource(resource_id)),
+                    abi_http_capnp::http_body::body::Which::Bytes(v) => Some(HttpBody::bytes(v.unwrap().to_vec())),
+                    abi_http_capnp::http_body::body::Which::HostResource(resource_id) => Some(HttpBody::host_resource(resource_id)),
                     abi_http_capnp::http_body::body::Which::FunctionStream(_) => todo!(),
                 },
             }
@@ -211,7 +208,7 @@ pub(crate) struct HttpRequestData {
     method: Method,
     url: Uri,
     headers: HeaderMap,
-    body: Option<HttpBodyInner>,
+    body: Option<HttpBody>,
 }
 
 impl HttpRequestData {
@@ -224,8 +221,8 @@ impl HttpRequestData {
         }
     }
 
-    fn read_body(&mut self) -> Option<HttpBodyInner> {
-        std::mem::replace(&mut self.body, None)
+    fn read_body(&mut self) -> Option<HttpBody> {
+        self.body.take()
     }
 }
 

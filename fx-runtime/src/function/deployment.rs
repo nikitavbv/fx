@@ -1,6 +1,6 @@
 use {
     std::{rc::Rc, pin::Pin, cell::RefCell},
-    tracing::{debug, warn, error},
+    tracing::{debug, error},
     thiserror::Error,
     serde::{Serialize, Deserialize},
     crate::{
@@ -8,7 +8,7 @@ use {
         resources::future::{FunctionBackgroundTask, FunctionResponseFuture, FunctionResponseFuturePollProgress},
         function::instance::{RuntimeServices, InstanceBindings, function_response_poll::FunctionResponsePollError},
         tasks::{
-            management::{ManagementMessage, RequestEvent, RequestEventMessage, runtime_state::RequestStage},
+            management::ManagementMessage,
             sql::SqlController,
         },
     },
@@ -102,6 +102,7 @@ impl FunctionDeployment {
             "fx_env_get" => super::abi::fx_env_get_handler;
             "fx_tasks_background_spawn" => super::abi::fx_tasks_background_spawn_handler;
             "fx_fetch_request_header_serialize" => super::abi::fx_fetch_request_header_serialize_handler;
+            "fx_fetch_request_header_drop" => super::abi::fx_fetch_request_header_drop_handler;
             "fx_bytes_len" => super::abi::fx_bytes_len_handler;
             "fx_bytes_move" => super::abi::fx_bytes_move_handler;
             "fx_unit_future_poll" => super::abi::fx_unit_future_poll;
@@ -198,20 +199,6 @@ pub(crate) mod handle_request {
                 let function_id = deployment.function_id.clone();
 
                 Box::pin(async move {
-                    let report = |stage: RequestStage| {
-                        let Some(request_id) = request_id.as_ref() else {
-                            return;
-                        };
-
-                        if management.send(ManagementMessage::RequestEvent(RequestEventMessage {
-                            request_id: request_id.clone(),
-                            function_id: function_id.clone(),
-                            event: RequestEvent::Progress(stage),
-                        })).is_err() {
-                            warn!("failed to send request progress event to management thread.");
-                        }
-                    };
-
                     let instance = if *instance.borrow().has_panicked.borrow() {
                         let instance = match deployment.template.instantiate().await.map_err(FunctionDeploymentHandleRequestError::from) {
                             Ok(v) => v,
@@ -223,26 +210,9 @@ pub(crate) mod handle_request {
                         instance.borrow().clone()
                     };
                     *progress.borrow_mut() = RequestHandleProgress::InstanceReady;
-                    report(RequestStage::InstanceReady);
 
                     debug!("inside request handling");
-                    let resource = {
-                        let mut data = match instance.store_lock().await {
-                            Ok(v) => v,
-                            Err(_) => {
-                                warn!("timeout when acquiring lock to insert http body resource");
-                                return Err(FunctionDeploymentHandleRequestError::RuntimeTimeout);
-                            }
-                        };
-                        let data = data.data_mut();
-                        data.resource_set.fetch_request_headers.insert(http::Request::from_parts(header.into_parts().0, body.map(|v| data.resource_set.http_bodies.insert(v))))
-                    };
-                    *progress.borrow_mut() = RequestHandleProgress::HttpBodyReady;
-                    report(RequestStage::HttpBodyReady);
-
-                    debug!("resource obtained");
-
-                    let response_resource_id = match instance.invoke_http_trigger(&resource).await.map_err(FunctionDeploymentHandleRequestError::from) {
+                    let response_resource_id = match instance.invoke_http_trigger(header, body).await.map_err(FunctionDeploymentHandleRequestError::from) {
                         Ok(v) => v,
                         Err(FunctionDeploymentHandleRequestError::FunctionPanicked) => {
                             *instance.has_panicked.borrow_mut() = true;
@@ -253,7 +223,6 @@ pub(crate) mod handle_request {
 
                     let future_response_polling_progress = Rc::new(RefCell::new(FunctionResponseFuturePollProgress::Init));
                     *progress.borrow_mut() = RequestHandleProgress::FunctionResponsePolling(future_response_polling_progress.clone());
-                    report(RequestStage::FunctionResponsePolling);
                     let result = FunctionResponseFuture::new(
                         instance.clone(),
                         response_resource_id,
@@ -263,7 +232,6 @@ pub(crate) mod handle_request {
                         request_id.clone(),
                     ).await;
                     *progress.borrow_mut() = RequestHandleProgress::FunctionResponseReady;
-                    report(RequestStage::FunctionResponseReady);
 
                     {
                         let mut function_state = instance.store.lock().await;
@@ -275,7 +243,6 @@ pub(crate) mod handle_request {
                         debug!("drained background tasks");
                     }
                     *progress.borrow_mut() = RequestHandleProgress::BackgroundTasksSpawned;
-                    report(RequestStage::BackgroundTasksSpawned);
 
                     debug!("function future created");
                     let result = result
@@ -294,7 +261,6 @@ pub(crate) mod handle_request {
                             }
                         });
                     *progress.borrow_mut() = RequestHandleProgress::ResultFutureCreated;
-                    report(RequestStage::ResultFutureCreated);
 
                     result
                 })
@@ -320,7 +286,6 @@ pub(crate) mod handle_request {
     pub(crate) enum RequestHandleProgress {
         Init,
         InstanceReady,
-        HttpBodyReady,
         FunctionResponsePolling(Rc<RefCell<FunctionResponseFuturePollProgress>>),
         FunctionResponseReady,
         BackgroundTasksSpawned,

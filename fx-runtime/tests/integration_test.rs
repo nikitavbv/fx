@@ -1308,7 +1308,6 @@ async fn introspection_reports_internal_sql_requests() {
     assert!(body.contains("sql.fx.internal"), "expected the running sql request to be listed as outgoing: {body}");
 
     let body = client.introspection_get("/fragments/functions/test-app-sql-introspection/requests").send().await.unwrap().text().await.unwrap();
-    assert!(body.contains("polling response"), "expected the request to report that it is polling the response: {body}");
     assert!(body.contains("poll "), "expected the request to report its poll call state: {body}");
 
     let body = write.await.unwrap();
@@ -2559,6 +2558,72 @@ fn is_sqlite_db_open(path: &std::path::Path) -> bool {
         .unwrap_or(true)
 }
 
+#[tokio::test]
+async fn unread_request_body_does_not_leak_http_bodies() {
+    let client = init_fx_server().await;
+
+    for _ in 0..20 {
+        let response = client
+            .get("/test/http/header-get-simple")
+            .header("Host", "unread-body.fx.local")
+            .header("x-test-header", "hello")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(200, response.status().as_u16());
+        assert_eq!("ok: hello\n", response.text().await.unwrap());
+    }
+
+    sleep(Duration::from_millis(2500)).await;
+
+    let metrics = client.introspection_get("/metrics").send().await.unwrap().text().await.unwrap();
+    let http_bodies = parse_resource_metric(&metrics, "test-app-unread-body", "http_bodies")
+        .expect("expected http_bodies resource metric to be present");
+    assert_eq!(0, http_bodies, "expected host http_bodies to be cleaned up when handler does not read request body");
+}
+
+#[tokio::test]
+async fn uninspected_request_does_not_leak_host_resources() {
+    let client = init_fx_server().await;
+
+    for _ in 0..20 {
+        let response = client
+            .get("/")
+            .header("Host", "ignore-request.fx.local")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(200, response.status().as_u16());
+        assert_eq!("ignored\n", response.text().await.unwrap());
+    }
+
+    sleep(Duration::from_millis(2500)).await;
+
+    let metrics = client.introspection_get("/metrics").send().await.unwrap().text().await.unwrap();
+    let http_bodies = parse_resource_metric(&metrics, "test-app-ignore-request", "http_bodies")
+        .expect("expected http_bodies resource metric to be present");
+    let fetch_request_headers = parse_resource_metric(&metrics, "test-app-ignore-request", "fetch_request_headers")
+        .expect("expected fetch_request_headers resource metric to be present");
+    assert_eq!(0, http_bodies, "expected host http_bodies to be cleaned up when handler ignores HttpRequest");
+    assert_eq!(0, fetch_request_headers, "expected host fetch_request_headers to be cleaned up when handler ignores HttpRequest");
+}
+
+fn parse_resource_metric(metrics: &str, function_id: &str, resource_type: &str) -> Option<u64> {
+    let function_label = format!("function_id=\"{function_id}\"");
+    let resource_label = format!("resource_type=\"{resource_type}\"");
+    let mut found = false;
+    let mut total = 0;
+    for line in metrics.lines() {
+        if line.starts_with("resources{") && line.contains(&function_label) && line.contains(&resource_label) {
+            if let Some(value) = line.rsplit_once(' ').and_then(|(_, value)| value.parse::<u64>().ok()) {
+                found = true;
+                total += value;
+            }
+        }
+    }
+    found.then_some(total)
+}
+
 async fn init_fx_server() -> TestClient {
     static TEST_SERVER: OnceLock<TestServer> = OnceLock::new();
 
@@ -2716,6 +2781,20 @@ async fn init_fx_server() -> TestClient {
                             .with_trigger_http(Some("memory-leak.fx.local".to_owned()))
                             .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
                             .with_limits(LimitsConfig::new().with_memory_bytes(16 * 1024 * 1024))
+                    ).await.unwrap();
+
+                    server.deploy_function(
+                        FunctionId::new("test-app-unread-body"),
+                        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+                            .with_trigger_http(Some("unread-body.fx.local".to_owned()))
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+                    ).await.unwrap();
+
+                    server.deploy_function(
+                        FunctionId::new("test-app-ignore-request"),
+                        FunctionConfig::new("/tmp/fx/functions/test-app-ignore-request.fx.yaml".into())
+                            .with_trigger_http(Some("ignore-request.fx.local".to_owned()))
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_ignore_request.wasm").unwrap())
                     ).await.unwrap();
 
                     server.deploy_function(

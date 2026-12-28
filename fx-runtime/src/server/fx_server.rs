@@ -253,7 +253,9 @@ mod start {
 
             let workers = worker_cores.into_iter()
                 .zip(workers_rx)
-                .map(|(core_id, messages_rx)| WorkerConfig {
+                .enumerate()
+                .map(|(worker_id, (core_id, messages_rx))| WorkerConfig {
+                    worker_id,
                     core_id,
                     port: self.config.server.port.value,
                     messages_rx,
@@ -269,8 +271,9 @@ mod start {
                 .collect::<Vec<_>>();
 
             let mut worker_handles = Vec::new();
-            for (worker_id, worker) in workers.into_iter().enumerate() {
+            for worker in workers {
                 let wasmtime = wasmtime.clone();
+                let worker_id = worker.worker_id;
 
                 let handle = std::thread::spawn(move || {
                     if let Some(worker_core_id) = worker.core_id {

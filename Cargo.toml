@@ -15,6 +15,7 @@ members = [
     "apps/fx-test-app",
     "apps/fx-test-app-rpc",
     "apps/fx-test-broken-syscalls",
+    "apps/fx-test-ignore-request",
     "apps/fx-test-missing-export",
     "apps/fx-test-remove",
     "apps/fx-test-wrong-import",

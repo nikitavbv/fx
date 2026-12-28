@@ -17,7 +17,7 @@ use {
         },
         introspection::run_introspection_server,
     },
-    self::runtime_state::{FunctionResponsePollState, RequestStage, RuntimeState},
+    self::runtime_state::{FunctionResponsePollState, RuntimeState},
 };
 
 pub(crate) mod runtime_state;
@@ -49,14 +49,36 @@ pub(crate) enum DeployFunctionError {
     InvalidCronSchedule,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ResourceCounts {
+    pub(crate) bytes: u64,
+    pub(crate) fetch_request_headers: u64,
+    pub(crate) unit_futures: u64,
+    pub(crate) fetch_result_futures: u64,
+    pub(crate) fetch_results: u64,
+    pub(crate) http_bodies: u64,
+    pub(crate) http_frames: u64,
+}
+
+impl ResourceCounts {
+    fn entries(&self) -> [(&'static str, u64); 7] {
+        [
+            ("bytes", self.bytes),
+            ("fetch_request_headers", self.fetch_request_headers),
+            ("unit_futures", self.unit_futures),
+            ("fetch_result_futures", self.fetch_result_futures),
+            ("fetch_results", self.fetch_results),
+            ("http_bodies", self.http_bodies),
+            ("http_frames", self.http_frames),
+        ]
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct MetricsFlushMessage {
+    pub(crate) worker_id: usize,
     pub(crate) function_metrics: HashMap<FunctionId, FunctionMetricsDelta>,
-
-    pub(crate) resource_count_fetch_result_futures: HashMap<FunctionId, u64>,
-    pub(crate) resource_count_fetch_results: HashMap<FunctionId, u64>,
-    pub(crate) resource_count_http_bodies: HashMap<FunctionId, u64>,
-    pub(crate) resource_count_http_frames: HashMap<FunctionId, u64>,
+    pub(crate) resource_counts: HashMap<FunctionId, ResourceCounts>,
 }
 
 #[derive(Serialize)]
@@ -73,7 +95,6 @@ pub(crate) struct RequestEventMessage {
 
 pub(crate) enum RequestEvent {
     Started,
-    Progress(RequestStage),
     Polled(FunctionResponsePollState),
     Woken { resource: String },
     Finished,
@@ -192,7 +213,6 @@ pub(crate) fn run_management_task(
                                 ManagementMessage::RequestEvent(msg) => {
                                     match msg.event {
                                         RequestEvent::Started => runtime_state.request_started(msg.request_id, msg.function_id),
-                                        RequestEvent::Progress(stage) => runtime_state.request_progress(&msg.request_id, stage),
                                         RequestEvent::Polled(state) => runtime_state.request_polled(&msg.request_id, state),
                                         RequestEvent::Woken { resource } => {
                                             if !runtime_state.request_woken(&msg.request_id, resource) {
@@ -258,29 +278,17 @@ pub(crate) fn run_management_task(
 fn handle_worker_metrics_message(metrics: &MetricsRegistry, msg: MetricsFlushMessage) -> Result<(), MetricUpdateError> {
     metrics.update(msg.function_metrics);
 
-    for (function_id, count) in msg.resource_count_fetch_result_futures {
-        metrics.gauge_update(
-            MetricKey::new("resources").with_label("function_id", function_id.as_str()).with_label("resource_type", "fetch_result_futures"),
-            count as i64
-        )?;
-    }
-    for (function_id, count) in msg.resource_count_fetch_results {
-        metrics.gauge_update(
-            MetricKey::new("resources").with_label("function_id", function_id.as_str()).with_label("resource_type", "fetch_results"),
-            count as i64
-        )?;
-    }
-    for (function_id, count) in msg.resource_count_http_bodies {
-        metrics.gauge_update(
-            MetricKey::new("resources").with_label("function_id", function_id.as_str()).with_label("resource_type", "http_bodies"),
-            count as i64
-        )?;
-    }
-    for (function_id, count) in msg.resource_count_http_frames {
-        metrics.gauge_update(
-            MetricKey::new("resources").with_label("function_id", function_id.as_str()).with_label("resource_type", "http_frames"),
-            count as i64
-        )?;
+    let worker_id = msg.worker_id.to_string();
+    for (function_id, counts) in msg.resource_counts {
+        for (resource_type, count) in counts.entries() {
+            metrics.gauge_update(
+                MetricKey::new("resources")
+                    .with_label("function_id", function_id.as_str())
+                    .with_label("resource_type", resource_type)
+                    .with_label("worker_id", worker_id.as_str()),
+                count as i64
+            )?;
+        }
     }
 
     Ok(())

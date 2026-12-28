@@ -14,6 +14,7 @@ use {
         sys::{
             fx_bytes_len,
             fx_bytes_move,
+            fx_fetch_request_header_drop,
             fx_unit_future_poll,
         },
         api::http::HttpBody,
@@ -131,6 +132,14 @@ impl FetchRequestHeaderResourceId {
     pub fn consume_for_ffi(mut self) -> u64 {
         self.is_consumed = true;
         self.id
+    }
+}
+
+impl Drop for FetchRequestHeaderResourceId {
+    fn drop(&mut self) {
+        if !self.is_consumed {
+            unsafe { fx_fetch_request_header_drop(self.id) };
+        }
     }
 }
 
