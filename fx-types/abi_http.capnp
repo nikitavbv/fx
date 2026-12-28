@@ -67,5 +67,6 @@ struct FetchError {
         bodyHostResourceIdNotFound @11 :Void;
         badRequest @12 :Void;
         failedToReadRequest @13 :Void;
+        networkPolicyDenied @14 :Void;
     }
 }

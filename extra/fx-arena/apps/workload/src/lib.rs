@@ -123,9 +123,10 @@ async fn init(headers: HeaderMap, Json(body): Json<InitRequest>) -> impl IntoRes
 }
 
 async fn db_op(Query(params): Query<HashMap<String, String>>) -> impl IntoResponse {
-    let Some(key) = params.get("key").cloned() else {
+    let Some(key) = params.get("key") else {
         return (StatusCode::BAD_REQUEST, "missing key\n".to_owned());
     };
+    let key = format!("probe:{key}");
 
     if let Some(val) = params.get("val").cloned() {
         if let Err(err) = sql("workload")
@@ -160,9 +161,10 @@ async fn db_op(Query(params): Query<HashMap<String, String>>) -> impl IntoRespon
 }
 
 async fn kv_op(Query(params): Query<HashMap<String, String>>) -> impl IntoResponse {
-    let Some(key) = params.get("key").cloned() else {
+    let Some(key) = params.get("key") else {
         return (StatusCode::BAD_REQUEST, "missing key\n".to_owned());
     };
+    let key = format!("probe:{key}");
     let kv = Kv::new("workload");
 
     if let Some(val) = params.get("val").cloned() {

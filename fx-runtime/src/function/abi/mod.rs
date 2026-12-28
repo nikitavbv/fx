@@ -16,6 +16,7 @@ use {
     rand::TryRngCore,
     send_wrapper::SendWrapper,
     crate::{
+        definitions::network::is_network_policy_denied,
         effects::fetch::{FetchBodyStream, fetch_finished},
         tasks::management::{ManagementMessage, FetchEventMessage, FetchEvent, RequestEvent, RequestEventMessage},
         function::FunctionId,
@@ -470,6 +471,7 @@ pub(super) fn fx_fetch_result_serialize(mut caller: wasmtime::Caller<'_, Functio
                 FetchResultError::BadRequest => error_builder.set_bad_request(()),
                 FetchResultError::BodyHostResourceIdNotFound => error_builder.set_body_host_resource_id_not_found(()),
                 FetchResultError::ConnectionFailed => error_builder.set_connection_failed(()),
+                FetchResultError::NetworkPolicyDenied => error_builder.set_network_policy_denied(()),
                 FetchResultError::ConnectionTimeout => error_builder.set_connection_timeout(()),
                 FetchResultError::ResponseTimeout => error_builder.set_response_timeout(()),
                 FetchResultError::FunctionNotFound => error_builder.set_function_not_found(()),
@@ -835,11 +837,19 @@ pub(super) fn fx_fetch_handler(
                 let request = body.and_then(|body| outgoing_request.map(|outgoing_request| http::Request::from_parts(outgoing_request.into_parts().0, body)));
 
                 // no request timeout: responses may stream for as long as the client stays connected - useful for SSE, long downloads, etc.
+                let network = &caller.data().bindings.network;
                 let fetch_request = request
                     .and_then(|request| {
                         let (parts, body) = request.into_parts();
                         let request = http::Request::from_parts(parts, reqwest::Body::wrap_stream(body.into_data_stream()));
                         reqwest::Request::try_from(request).map_err(|_| FetchResultError::InternalRuntimeAssertionError)
+                    })
+                    .and_then(|request| {
+                        if network.check_url(request.url()) {
+                            Ok(request)
+                        } else {
+                            Err(FetchResultError::NetworkPolicyDenied)
+                        }
                     });
 
                 let client = caller.data().http_client.clone();
@@ -857,6 +867,9 @@ pub(super) fn fx_fetch_handler(
                             )))
                         }
                         Err(err) => {
+                            if is_network_policy_denied(&err) {
+                                return Err(FetchResultError::NetworkPolicyDenied);
+                            }
                             warn!(
                                 "fetch: external http request timeout: {err:?}, request_id: {:?}, time since request start: {:?}",
                                 request_id.as_ref().map(|v| String::from_utf8_lossy(v)),

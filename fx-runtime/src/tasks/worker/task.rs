@@ -236,6 +236,7 @@ async fn worker_handle_message(
                 module,
                 limit_memory_bytes,
                 http_listeners,
+                network,
                 env,
                 bindings_sql,
                 bindings_blob,
@@ -258,6 +259,7 @@ async fn worker_handle_message(
                 function_id.clone(),
                 module,
                 InstanceBindings::new(
+                    network,
                     env,
                     bindings_sql,
                     bindings_blob,

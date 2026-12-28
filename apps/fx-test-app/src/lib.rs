@@ -101,6 +101,8 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/fetch/with-header", get(test_fetch_with_header))
             .route("/test/fetch/body-read-all", get(test_fetch_body_read_all))
             .route("/test/fetch/timeout", get(test_fetch_timeout))
+            .route("/test/fetch/private-ip", get(test_fetch_private_ip))
+            .route("/test/fetch/loopback-metrics", get(test_fetch_loopback_metrics))
             .route("/test/fetch/stream/{seconds}", get(test_fetch_stream))
             .route("/test/fetch/stream-forwarded/{seconds}", get(test_fetch_stream_forwarded))
             .route("/test/fetch/delay/{seconds}", get(test_fetch_delay))
@@ -550,9 +552,10 @@ async fn test_fetch_body_read_all(headers: axum::http::HeaderMap) -> impl IntoRe
 }
 
 async fn test_fetch_timeout() -> &'static str {
-    match fetch(HttpRequest::get("http://10.255.255.1").unwrap()).await {
+    match fetch(HttpRequest::get("http://fxruntime.com:81").unwrap()).await {
         Ok(_) => "unexpected success",
         Err(FetchError::ConnectionFailed) => "connection failed",
+        Err(FetchError::NetworkPolicyDenied) => "network policy denied",
         Err(FetchError::ConnectionTimeout) => "connection timeout",
         Err(FetchError::ResponseTimeout) => "response timeout",
         Err(FetchError::InternalSdkError) => "internal sdk error",
@@ -564,6 +567,41 @@ async fn test_fetch_timeout() -> &'static str {
         Err(FetchError::RuntimeShutdown) => "runtime shutdown",
         Err(FetchError::FunctionIncorrectResponse) => "incorrect response",
         Err(FetchError::RuntimeInternalError) => "internal runtime error",
+    }
+}
+
+async fn test_fetch_private_ip() -> (StatusCode, String) {
+    for url in [
+        "http://127.0.0.1:9000/metrics",
+        "http://localhost:9000/metrics",
+        "http://127.0.0.1:8080/",
+        "http://[::ffff:127.0.0.1]:9000/metrics",
+    ] {
+        match fetch(HttpRequest::get(url).unwrap()).await {
+            Err(FetchError::NetworkPolicyDenied) => {}
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("fetch to {url} returned unexpected error: {err:?}"),
+                );
+            }
+            Ok(resp) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("fetch to {url} succeeded with status {}", resp.status()),
+                );
+            }
+        }
+    }
+    (StatusCode::OK, "blocked".to_owned())
+}
+
+async fn test_fetch_loopback_metrics() -> &'static str {
+    match fetch(HttpRequest::get("http://127.0.0.1:9000/metrics").unwrap()).await {
+        Ok(resp) if resp.status().is_success() => "ok",
+        Ok(_) => "unexpected status",
+        Err(FetchError::NetworkPolicyDenied) => "blocked",
+        Err(_) => "unexpected error",
     }
 }
 

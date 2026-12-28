@@ -47,6 +47,8 @@ pub(crate) enum DeployFunctionError {
     FunctionCodeFailedToRead,
     #[error("failed to deploy function: invalid cron schedule")]
     InvalidCronSchedule,
+    #[error("failed to deploy function: invalid network config")]
+    InvalidNetworkConfig,
 }
 
 #[derive(Debug, Default)]
@@ -185,6 +187,7 @@ pub(crate) fn run_management_task(
                                         Err(ApplyConfigError::FunctionCodeNotFound) => Err(DeployFunctionError::FunctionCodeNotFound),
                                         Err(ApplyConfigError::FunctionCodeFailedToRead) => Err(DeployFunctionError::FunctionCodeFailedToRead),
                                         Err(ApplyConfigError::InvalidCronSchedule) => Err(DeployFunctionError::InvalidCronSchedule),
+                                        Err(ApplyConfigError::InvalidNetworkConfig) => Err(DeployFunctionError::InvalidNetworkConfig),
                                     };
                                     // error can be ignored here because it means that request was cancelled
                                     let _ = msg.on_ready.send(result);

@@ -349,7 +349,7 @@ async fn launch_container(
 
     let canaries = Canaries::generate();
 
-    let fx_yaml = "server:\n  port:\n    value: 8080\nworkers: 2\nfunctions_dir: /var/lib/fx/functions\ncron_data_path: /var/lib/fx/cron/cron.sqlite\nsql:\n  path: /var/lib/fx/sql\nblob:\n  path: /var/lib/fx/blob\nlogger:\n  type: stdout\nintrospection:\n  enabled: true\n  port: 9000\n";
+    let fx_yaml = "server:\n  port:\n    value: 8080\nworkers: 2\nfunctions_dir: /var/lib/fx/functions\ncron_data_path: /var/lib/fx/cron/cron.sqlite\nsql:\n  path: /var/lib/fx/sql\nblob:\n  path: /var/lib/fx/blob\nlogger:\n  type: stdout\nintrospection:\n  enabled: false\n";
     fs::write(data_dir.join("fx.yaml"), fx_yaml)?;
 
     let workload_yaml = format!(

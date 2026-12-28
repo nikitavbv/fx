@@ -11,6 +11,7 @@ use {
             resource::FunctionStreamResourceId,
         },
         definitions::{
+            network::NetworkPolicy,
             triggers::FunctionHttpListener,
             bindings::{BlobBindingConfig, SqlBindingConfig, FunctionBindingConfig, KvBindingConfig},
         },
@@ -36,6 +37,7 @@ pub(crate) struct FunctionDeployMessage {
     pub(crate) limit_memory_bytes: Option<usize>,
 
     pub(crate) http_listeners: Vec<FunctionHttpListener>,
+    pub(crate) network: NetworkPolicy,
 
     pub(crate) env: HashMap<String, String>,
     pub(crate) bindings_sql: HashMap<String, SqlBindingConfig>,

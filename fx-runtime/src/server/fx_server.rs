@@ -411,6 +411,8 @@ mod deploy_function {
         FunctionCodeFailedToRead,
         #[error("failed to deploy function because of invalid cron schedule")]
         InvalidCronSchedule,
+        #[error("failed to deploy function because of invalid network config")]
+        InvalidNetworkConfig,
     }
 
     impl From<crate::tasks::management::DeployFunctionError> for DeployError {
@@ -421,6 +423,7 @@ mod deploy_function {
                 SourceError::FunctionCodeNotFound => Self::FunctionCodeNotFound,
                 SourceError::FunctionCodeFailedToRead => Self::FunctionCodeFailedToRead,
                 SourceError::InvalidCronSchedule => Self::InvalidCronSchedule,
+                SourceError::InvalidNetworkConfig => Self::InvalidNetworkConfig,
             }
         }
     }

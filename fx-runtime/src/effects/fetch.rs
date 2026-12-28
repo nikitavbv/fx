@@ -27,6 +27,8 @@ pub(crate) enum FetchResultError {
 
     #[error("connection failed")]
     ConnectionFailed,
+    #[error("request denied by network policy")]
+    NetworkPolicyDenied,
     #[error("connection timeout")]
     ConnectionTimeout,
     #[error("response timeout")]

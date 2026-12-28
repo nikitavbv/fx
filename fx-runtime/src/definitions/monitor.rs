@@ -3,8 +3,8 @@ use {
         cell::RefCell,
         collections::{HashMap, HashSet},
         path::{Path, PathBuf},
-        time::Duration,
         str::FromStr,
+        time::Duration,
     },
     notify::Watcher,
     thiserror::Error,
@@ -20,6 +20,7 @@ use {
         },
         definitions::{
             config::{ServerConfig, FunctionConfig, FunctionCodeConfig, EnvValueSource},
+            network::NetworkPolicy,
             triggers::{FunctionHttpListener, CronTrigger},
             bindings::{SqlBindingConfig, SqlBindingConfigLocation, BlobBindingConfig, KvBindingConfig, FunctionBindingConfig},
         },
@@ -203,6 +204,10 @@ impl DefinitionsMonitor {
                     warn!("failed to apply config for {function_id:?} because of invalid cron schedule");
                     continue;
                 },
+                Err(ApplyConfigError::InvalidNetworkConfig) => {
+                    warn!("failed to apply config for {function_id:?} because of invalid network config");
+                    continue;
+                },
             };
         }
 
@@ -307,6 +312,8 @@ impl DefinitionsMonitor {
         };
 
         let limit_memory_bytes = config.limits.as_ref().and_then(|v| v.memory_bytes);
+        let network = NetworkPolicy::from_config(config.network.as_ref())
+            .map_err(|_| ApplyConfigError::InvalidNetworkConfig)?;
 
         let http_listeners = config.triggers.iter()
             .flat_map(|v| v.http.iter())
@@ -390,6 +397,7 @@ impl DefinitionsMonitor {
                 limit_memory_bytes: limit_memory_bytes.clone(),
 
                 http_listeners: http_listeners.clone(),
+                network: network.clone(),
                 env: env.clone(),
                 bindings_sql: bindings_sql.clone(),
                 bindings_blob: bindings_blob.clone(),
@@ -455,4 +463,6 @@ pub(crate) enum ApplyConfigError {
     FunctionCodeFailedToRead,
     #[error("invalid cron schedule")]
     InvalidCronSchedule,
+    #[error("invalid network config")]
+    InvalidNetworkConfig,
 }

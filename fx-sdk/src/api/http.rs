@@ -540,6 +540,7 @@ impl Future for FetchResultFuture {
                             | abi_http_capnp::fetch_error::error::Which::BadRequest(())
                             | abi_http_capnp::fetch_error::error::Which::BodyHostResourceIdNotFound(()) => FetchError::InternalSdkError,
                             abi_http_capnp::fetch_error::error::ConnectionFailed(()) => FetchError::ConnectionFailed,
+                            abi_http_capnp::fetch_error::error::NetworkPolicyDenied(()) => FetchError::NetworkPolicyDenied,
                             abi_http_capnp::fetch_error::error::ConnectionTimeout(()) => FetchError::ConnectionTimeout,
                             abi_http_capnp::fetch_error::error::ResponseTimeout(()) => FetchError::ResponseTimeout,
                             abi_http_capnp::fetch_error::error::Which::FunctionNotFound(()) => FetchError::FunctionNotFound,
@@ -563,6 +564,8 @@ impl Future for FetchResultFuture {
 pub enum FetchError {
     #[error("connection failed")]
     ConnectionFailed,
+    #[error("request denied by network policy")]
+    NetworkPolicyDenied,
     #[error("connection timeout")]
     ConnectionTimeout,
     #[error("response timeout")]

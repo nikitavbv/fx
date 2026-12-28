@@ -14,7 +14,10 @@ use {
             metrics::FunctionMetricsState,
         },
         tasks::{sql::SqlController, worker::LocalWorkerController, kv::KvMessage, blob::BlobMessage, management::ManagementMessage},
-        definitions::bindings::{SqlBindingConfig, BlobBindingConfig, FunctionBindingConfig, KvBindingConfig},
+        definitions::{
+            bindings::{SqlBindingConfig, BlobBindingConfig, FunctionBindingConfig, KvBindingConfig},
+            network::NetworkPolicy,
+        },
         resources::{
             FunctionResourceId,
             FunctionResources,
@@ -658,6 +661,11 @@ pub mod function_instance_state_new {
                 None => limits,
             };
 
+            let http_client = bindings
+                .network
+                .build_http_client()
+                .map_err(|_| InitError::InternalRuntimeAssertionError)?;
+
             Ok(Self {
                 limits: limits.build(),
 
@@ -676,11 +684,7 @@ pub mod function_instance_state_new {
 
                 bindings,
 
-                http_client: reqwest::ClientBuilder::new()
-                    .connect_timeout(Duration::from_secs(1))
-                    .build()
-                    // all errors are assertion errors because it is not expected for client builder to fail with these basic settings
-                    .map_err(|_| InitError::InternalRuntimeAssertionError)?,
+                http_client,
                 metrics: FunctionMetricsState::new(),
             })
         }
@@ -719,6 +723,7 @@ impl RuntimeServices {
 
 #[derive(Clone)]
 pub(crate) struct InstanceBindings {
+    pub(crate) network: NetworkPolicy,
     pub(crate) env: HashMap<String, String>,
     pub(crate) sql: HashMap<String, SqlBindingConfig>,
     pub(crate) blob: HashMap<String, BlobBindingConfig>,
@@ -727,8 +732,16 @@ pub(crate) struct InstanceBindings {
 }
 
 impl InstanceBindings {
-    pub fn new(env: HashMap<String, String>, sql: HashMap<String, SqlBindingConfig>, blob: HashMap<String, BlobBindingConfig>, kv: HashMap<String, KvBindingConfig>, functions: HashMap<String, FunctionBindingConfig>) -> Self {
+    pub fn new(
+        network: NetworkPolicy,
+        env: HashMap<String, String>,
+        sql: HashMap<String, SqlBindingConfig>,
+        blob: HashMap<String, BlobBindingConfig>,
+        kv: HashMap<String, KvBindingConfig>,
+        functions: HashMap<String, FunctionBindingConfig>,
+    ) -> Self {
         Self {
+            network,
             env,
             sql,
             blob,

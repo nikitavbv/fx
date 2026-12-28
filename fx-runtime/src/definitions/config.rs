@@ -128,6 +128,7 @@ pub struct FunctionConfig {
     pub config_path: Option<PathBuf>,
     pub logger: Option<LoggerConfig>,
     pub limits: Option<LimitsConfig>,
+    pub network: Option<NetworkConfig>,
     pub code: Option<FunctionCodeConfig>,
     pub env: Option<Vec<EnvVariableConfig>>,
     pub triggers: Option<FunctionTriggersConfig>,
@@ -140,6 +141,7 @@ impl FunctionConfig {
             config_path: Some(config_path),
             logger: None,
             limits: None,
+            network: None,
             code: None,
             env: None,
             triggers: None,
@@ -149,6 +151,11 @@ impl FunctionConfig {
 
     pub fn with_limits(mut self, limits: LimitsConfig) -> Self {
         self.limits = Some(limits);
+        self
+    }
+
+    pub fn with_network(mut self, network: NetworkConfig) -> Self {
+        self.network = Some(network);
         self
     }
 
@@ -270,6 +277,31 @@ impl LimitsConfig {
 
     pub fn with_memory_bytes(mut self, memory_bytes: usize) -> Self {
         self.memory_bytes = Some(memory_bytes);
+        self
+    }
+}
+
+#[derive(Deserialize, Debug, Clone, Eq, PartialEq)]
+pub struct NetworkConfig {
+    pub allow: Option<Vec<String>>,
+    pub deny: Option<Vec<String>>,
+}
+
+impl NetworkConfig {
+    pub fn new() -> Self {
+        Self {
+            allow: None,
+            deny: None,
+        }
+    }
+
+    pub fn with_allow(mut self, allow: Vec<String>) -> Self {
+        self.allow = Some(allow);
+        self
+    }
+
+    pub fn with_deny(mut self, deny: Vec<String>) -> Self {
+        self.deny = Some(deny);
         self
     }
 }

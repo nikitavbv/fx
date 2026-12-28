@@ -23,6 +23,7 @@ use {
             SqlBindingConfig,
             FunctionBindingConfig,
             LimitsConfig,
+            NetworkConfig,
             IntrospectionConfig,
             FunctionCronTriggerConfig,
             EnvVariableConfig,
@@ -553,6 +554,39 @@ async fn fetch_timeout() {
     assert!(result.status().is_success());
     let body = result.text().await.unwrap();
     assert!(body == "connection failed" || body == "connection timeout" || body == "response timeout", "expected fetch error, got: {}", body);
+}
+
+#[tokio::test]
+async fn fetch_private_ip_blocked() {
+    let client = init_fx_server().await;
+    let response = client.get("/test/fetch/private-ip").send().await.unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert!(status.is_success(), "Expected success but got: {}", text);
+    assert_eq!("blocked", text);
+}
+
+#[tokio::test]
+async fn fetch_network_config_allow_and_deny() {
+    let client = init_fx_server().await;
+
+    let allow_res = client
+        .get("/test/fetch/loopback-metrics")
+        .header("host", "network-allow.fx.local")
+        .send()
+        .await
+        .unwrap();
+    assert!(allow_res.status().is_success());
+    assert_eq!("ok", allow_res.text().await.unwrap());
+
+    let deny_res = client
+        .get("/test/fetch/loopback-metrics")
+        .header("host", "network-deny.fx.local")
+        .send()
+        .await
+        .unwrap();
+    assert!(deny_res.status().is_success());
+    assert_eq!("blocked", deny_res.text().await.unwrap());
 }
 
 #[tokio::test]
@@ -2813,6 +2847,26 @@ async fn init_fx_server() -> TestClient {
                             )
                             .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
                     ).await;
+
+                    server.deploy_function(
+                        FunctionId::new("test-app-network-allow"),
+                        FunctionConfig::new("/tmp/fx/functions/test-app-network-allow.fx.yaml".into())
+                            .with_trigger_http(Some("network-allow.fx.local".to_owned()))
+                            .with_network(NetworkConfig::new().with_allow(vec!["public".to_owned(), "127.0.0.1/32".to_owned()]))
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+                    ).await.unwrap();
+
+                    server.deploy_function(
+                        FunctionId::new("test-app-network-deny"),
+                        FunctionConfig::new("/tmp/fx/functions/test-app-network-deny.fx.yaml".into())
+                            .with_trigger_http(Some("network-deny.fx.local".to_owned()))
+                            .with_network(
+                                NetworkConfig::new()
+                                    .with_allow(vec!["public".to_owned(), "private".to_owned()])
+                                    .with_deny(vec!["127.0.0.0/8".to_owned()])
+                            )
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+                    ).await.unwrap();
 
                     TestServer {
                         server,
