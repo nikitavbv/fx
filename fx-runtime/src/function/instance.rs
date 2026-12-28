@@ -513,40 +513,14 @@ pub(crate) mod function_response_poll {
                     Poll::Pending
                 },
                 0 => Poll::Ready({
-                    let (body, status, headers) = {
-                        let mut slice = match memory_view.slice(result.response_bytes_addr, result.response_bytes_len) {
-                            Ok(slice) => slice,
-                            Err(_) => return Poll::Ready(Err(FunctionResponsePollError::AbiError)),
-                        };
+                    let parsed = memory_view.slice(result.response_bytes_addr, result.response_bytes_len)
+                        .map_err(|_| FunctionResponsePollError::AbiError)
+                        .and_then(parse_response);
 
-                        let message_reader = capnp::serialize::read_message_from_flat_slice(&mut slice, capnp::message::ReaderOptions::default())
-                            .map_err(|_| FunctionResponsePollError::FailedToDeserialize)?;
-                        let response = message_reader.get_root::<abi_http_capnp::http_response::Reader>()
-                            .map_err(|_| FunctionResponsePollError::FailedToDeserialize)?;
+                    self.fn_bytes_drop.call_async(store.as_context_mut(), result.response_bytes_resource_id).await
+                        .map_err(|err| self.handle_call_error(err))?;
 
-                        let body = response.get_body().which()
-                            .map_err(|_| FunctionResponsePollError::FailedToDeserialize)?;
-
-                        let status = ::http::StatusCode::from_u16(response.get_status())
-                            .map_err(|_| FunctionResponsePollError::InvalidStatusCode)?;
-
-                        let mut headers = Vec::new();
-                        for header in response.get_headers().map_err(|_| FunctionResponsePollError::InvalidHeaders)? {
-                            let name = header.get_name()
-                                .map_err(|_| FunctionResponsePollError::InvalidHeaders)?;
-                            let name = ::http::HeaderName::from_bytes(name.as_bytes())
-                                .map_err(|_| FunctionResponsePollError::InvalidHeaders)?;
-
-                            let value = header.get_value()
-                                .map_err(|_| FunctionResponsePollError::InvalidHeaders)?;
-                            let value = ::http::HeaderValue::from_bytes(value)
-                                .map_err(|_| FunctionResponsePollError::InvalidHeaders)?;
-
-                            headers.push((name, value));
-                        }
-
-                        (body, status, headers)
-                    };
+                    let (body, status, headers) = parsed?;
 
                     let body = match body {
                         abi_http_capnp::http_response::body::Which::FunctionResourceId(resource_id) => HttpBody::for_function_stream(
@@ -571,6 +545,38 @@ pub(crate) mod function_response_poll {
                 _other => Poll::Ready(Err(FunctionResponsePollError::AbiError)),
             }
         }
+    }
+
+    fn parse_response(
+        mut slice: &[u8],
+    ) -> Result<(abi_http_capnp::http_response::body::Which, ::http::StatusCode, Vec<(::http::HeaderName, ::http::HeaderValue)>), FunctionResponsePollError> {
+        let message_reader = capnp::serialize::read_message_from_flat_slice(&mut slice, capnp::message::ReaderOptions::default())
+            .map_err(|_| FunctionResponsePollError::FailedToDeserialize)?;
+        let response = message_reader.get_root::<abi_http_capnp::http_response::Reader>()
+            .map_err(|_| FunctionResponsePollError::FailedToDeserialize)?;
+
+        let body = response.get_body().which()
+            .map_err(|_| FunctionResponsePollError::FailedToDeserialize)?;
+
+        let status = ::http::StatusCode::from_u16(response.get_status())
+            .map_err(|_| FunctionResponsePollError::InvalidStatusCode)?;
+
+        let mut headers = Vec::new();
+        for header in response.get_headers().map_err(|_| FunctionResponsePollError::InvalidHeaders)? {
+            let name = header.get_name()
+                .map_err(|_| FunctionResponsePollError::InvalidHeaders)?;
+            let name = ::http::HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| FunctionResponsePollError::InvalidHeaders)?;
+
+            let value = header.get_value()
+                .map_err(|_| FunctionResponsePollError::InvalidHeaders)?;
+            let value = ::http::HeaderValue::from_bytes(value)
+                .map_err(|_| FunctionResponsePollError::InvalidHeaders)?;
+
+            headers.push((name, value));
+        }
+
+        Ok((body, status, headers))
     }
 }
 

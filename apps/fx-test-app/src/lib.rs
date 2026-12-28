@@ -68,6 +68,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/status-code", get(test_status_code))
             .route("/test/http/uri-overwritten", get(test_uri_overwritten))
             .route("/test/http/response-header", get(test_response_header))
+            .route("/test/http/large-response-header", get(test_large_response_header))
             .route("/test/http/body", post(test_http_body))
             .route("/test/http/pending-forever", get(test_pending_forever))
             .route("/test/sql/simple", get(test_sql_simple))
@@ -157,6 +158,15 @@ async fn test_response_header() -> (axum::http::StatusCode, axum::http::HeaderMa
         axum::http::HeaderValue::from_static("test-value"),
     );
     (axum::http::StatusCode::OK, headers, "response with custom header")
+}
+
+async fn test_large_response_header() -> (axum::http::StatusCode, axum::http::HeaderMap, &'static str) {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::HeaderName::from_static("x-padding"),
+        axum::http::HeaderValue::from_str(&"a".repeat(64 * 1024)).unwrap(),
+    );
+    (axum::http::StatusCode::OK, headers, "ok")
 }
 
 async fn test_http_body(body_text: String) -> String {

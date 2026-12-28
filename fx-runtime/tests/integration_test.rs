@@ -1763,6 +1763,24 @@ async fn completed_background_tasks_do_not_leak_memory() {
 }
 
 #[tokio::test]
+async fn http_responses_do_not_leak_memory() {
+    let client = init_fx_server().await;
+
+    for i in 0..1100 {
+        let response = client
+            .get("/test/http/large-response-header")
+            .header("Host", "memory-leak.fx.local")
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let body = response.text().await.unwrap();
+        assert_eq!(200, status, "request {i} failed (likely OOM from leaked response bytes): {body:?}");
+        assert_eq!("ok", body);
+    }
+}
+
+#[tokio::test]
 async fn busy_function_body_drop_does_not_block_worker_for_other_functions() {
     let server = FxServer::new(ServerConfig {
         config_path: Some("/tmp/fx".into()),
@@ -2679,6 +2697,14 @@ async fn init_fx_server() -> TestClient {
                             .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
                             .with_limits(LimitsConfig::new().with_memory_bytes(128 * 1024 * 1024))
                     ).await;
+
+                    server.deploy_function(
+                        FunctionId::new("test-app-memory-leak"),
+                        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+                            .with_trigger_http(Some("memory-leak.fx.local".to_owned()))
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+                            .with_limits(LimitsConfig::new().with_memory_bytes(16 * 1024 * 1024))
+                    ).await.unwrap();
 
                     server.deploy_function(
                         FunctionId::new("test-app-broken-syscalls"),
