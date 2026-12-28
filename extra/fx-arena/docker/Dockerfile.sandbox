@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake \
     curl \
     gnupg \
+    make \
     pkg-config \
     python3 \
     ripgrep \
