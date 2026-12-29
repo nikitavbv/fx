@@ -16,11 +16,12 @@ use {
     std::{time::Duration, ops::Sub, result::Result as StdResult},
     thiserror::Error,
     chrono::{DateTime, Utc, TimeZone},
-    fx_types::{capnp, abi_sql_capnp, abi::RandomResultCode},
+    fx_types::{capnp, abi_sql_capnp, abi::{RandomResultCode, SleepResult, SleepResultCode}},
     crate::{
         sys::{
             fx_sleep,
             HostUnitFuture,
+            UnitFuturePollError,
             fx_random,
             fx_time,
         },
@@ -188,8 +189,30 @@ impl SqlDatabase {
     }
 }
 
-pub async fn sleep(duration: Duration) {
-    HostUnitFuture::new(unsafe { fx_sleep(duration.as_millis() as u64) }).await.unwrap()
+#[derive(Debug, Error)]
+pub enum SleepError {
+    #[error("memory limit exceeded")]
+    MemoryLimitExceeded,
+    #[error("internal runtime error")]
+    RuntimeInternalError,
+    #[error("internal sdk error")]
+    InternalSdkError,
+}
+
+pub async fn sleep(duration: Duration) -> StdResult<(), SleepError> {
+    let mut result = std::mem::MaybeUninit::<SleepResult>::zeroed();
+    match SleepResultCode::try_from(unsafe { fx_sleep(duration.as_millis() as u64, result.as_mut_ptr() as u64) }) {
+        Ok(SleepResultCode::Ok) => {}
+        Ok(SleepResultCode::MemoryLimitExceeded) => return Err(SleepError::MemoryLimitExceeded),
+        Ok(SleepResultCode::FailedToAccessMemory)
+        | Ok(SleepResultCode::ResultAddrOutOfMemoryBounds)
+        | Err(_) => return Err(SleepError::InternalSdkError),
+    }
+    let result = unsafe { result.assume_init() };
+    HostUnitFuture::new(result.future_resource_id).await.map_err(|err| match err {
+        UnitFuturePollError::InternalSdkError => SleepError::InternalSdkError,
+        UnitFuturePollError::RuntimeInternalError => SleepError::RuntimeInternalError,
+    })
 }
 
 pub fn to_vec<T: serde::ser::Serialize>(v: T) -> Vec<u8> {

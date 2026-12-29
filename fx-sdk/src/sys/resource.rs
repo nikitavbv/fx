@@ -258,4 +258,4 @@ mod host_unit_future {
         RuntimeInternalError,
     }
 }
-pub(crate) use host_unit_future::HostUnitFuture;
+pub(crate) use host_unit_future::{HostUnitFuture, PollError as UnitFuturePollError};

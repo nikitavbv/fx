@@ -129,6 +129,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/tasks/background/status", get(kv_tasks_background_status))
             .route("/test/tasks/background/complete", post(tasks_background_complete))
             .route("/test/limits/memory", get(test_limits_memory))
+            .route("/test/limits/host-memory", get(test_limits_host_memory))
             .route("/test/limits/cpu-preemption", get(test_cpu_preemption))
             .route("/test/limits/cpu-with-lock", get(test_cpu_with_lock))
             .route("/test/sql/migrations-batch", get(test_sql_migrations_batch))
@@ -446,7 +447,7 @@ async fn test_panic_restore_test() -> String {
 }
 
 async fn test_sleep() -> &'static str {
-    sleep(Duration::from_secs(3)).await;
+    sleep(Duration::from_secs(3)).await.unwrap();
     "slept for a few seconds"
 }
 
@@ -457,7 +458,7 @@ async fn test_random() -> String {
 
 async fn test_time() -> String {
     let started_at = fx::now();
-    sleep(Duration::from_secs(1)).await;
+    sleep(Duration::from_secs(1)).await.unwrap();
     (fx::now() - started_at).as_millis().to_string()
 }
 
@@ -556,6 +557,7 @@ async fn test_fetch_timeout() -> &'static str {
         Ok(_) => "unexpected success",
         Err(FetchError::ConnectionFailed) => "connection failed",
         Err(FetchError::NetworkPolicyDenied) => "network policy denied",
+        Err(FetchError::MemoryLimitExceeded) => "memory limit exceeded",
         Err(FetchError::ConnectionTimeout) => "connection timeout",
         Err(FetchError::ResponseTimeout) => "response timeout",
         Err(FetchError::InternalSdkError) => "internal sdk error",
@@ -692,12 +694,12 @@ async fn handle_cron() -> String {
 }
 
 async fn handle_cron_slow() -> &'static str {
-    sleep(Duration::from_secs(1)).await;
+    sleep(Duration::from_secs(1)).await.unwrap();
     "slow cron done"
 }
 
 async fn handle_cron_timeout() -> &'static str {
-    sleep(Duration::from_secs(2)).await;
+    sleep(Duration::from_secs(2)).await.unwrap();
 
     // timeout should stop function execution before sleep is done.
 
@@ -770,7 +772,7 @@ async fn rpc_simple() -> String {
 async fn test_stream_sse() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let stream = stream::iter(1..=5)
         .then(|i| async move {
-            sleep(Duration::from_secs(1)).await;
+            sleep(Duration::from_secs(1)).await.unwrap();
             let event = Event::default().data(format!("Message {i}"));
             Ok::<_, Infallible>(event)
         });
@@ -857,7 +859,7 @@ async fn kv_distributed_lock() -> &'static str {
         Err(_) => return "unexpected error.\n",
     };
 
-    sleep(Duration::from_secs(3)).await;
+    sleep(Duration::from_secs(3)).await.unwrap();
 
     kv.delex_ifeq("test-distributed-lock", lock_value).await;
 
@@ -891,7 +893,7 @@ async fn kv_pubsub_publish(Json(req): Json<KvPubsubPublishRequest>) -> &'static 
 
 async fn kv_tasks_background_start() -> &'static str {
     tasks::run_in_background(async {
-        sleep(Duration::from_secs(1)).await;
+        sleep(Duration::from_secs(1)).await.unwrap();
         kv::Kv::new("test-namespace").set("background_task_status", "done").await.unwrap();
     });
 
@@ -918,6 +920,68 @@ async fn test_limits_memory() -> String {
     let mut data: Vec<u8> = Vec::new();
     data.resize(1024 * 1024 * 1024, 0xA5); // try to make vec very large to trigger memory limits, 1GB in this case (remember that wasm32 has 4GB size limit)
     format!("large allocation worked (unexpectedly): {:?}", data.len())
+}
+
+async fn test_limits_host_memory() -> (StatusCode, String) {
+    let kv = kv::Kv::new("test-namespace");
+    if let Err(err) = kv.set("host-mem-blob", vec![b'x'; 2 * 1024 * 1024]).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("kv set failed: {err:?}"));
+    }
+
+    let get_request = {
+        let mut message = capnp::message::Builder::new_default();
+        let mut req = message.init_root::<abi_kv_capnp::kv_get_request::Builder>();
+        req.set_binding("test-namespace");
+        req.set_key(b"host-mem-blob");
+        capnp::serialize::write_message_to_words(&message)
+    };
+
+    let mut held = Vec::new();
+    let mut hit_limit = false;
+    for _ in 0..24 {
+        match fetch(
+            HttpRequest::post("http://kv.fx.internal/get")
+                .unwrap()
+                .with_body(get_request.clone()),
+        )
+        .await
+        {
+            Ok(resp) => held.push(resp),
+            Err(FetchError::MemoryLimitExceeded) => {
+                hit_limit = true;
+                break;
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("unexpected fetch error: {err:?}"),
+                );
+            }
+        }
+    }
+
+    if !hit_limit {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("expected memory limit error, but retained {} responses", held.len()),
+        );
+    }
+
+    drop(held);
+
+    match fetch(
+        HttpRequest::post("http://kv.fx.internal/get")
+            .unwrap()
+            .with_body(get_request),
+    )
+    .await
+    {
+        Ok(_) => (StatusCode::OK, "ok".to_owned()),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("fetch failed after releasing host resources: {err:?}"),
+        ),
+    }
 }
 
 async fn test_cpu_preemption() -> String {

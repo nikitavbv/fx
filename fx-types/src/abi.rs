@@ -56,6 +56,37 @@ pub enum FetchRequestHeaderSerializeResultCode {
     ResourceNotFound = 1,
     FailedToAccessMemory = 2,
     ArgumentOutOfMemoryBounds = 3,
+    MemoryLimitExceeded = 4,
+}
+
+#[repr(C)]
+#[derive(FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct FetchResult {
+    pub future_resource_id: u64,
+}
+
+#[derive(TryFromPrimitive)]
+#[repr(u64)]
+pub enum FetchResultCode {
+    Ok = 0,
+    FailedToAccessMemory = 1,
+    ResultAddrOutOfMemoryBounds = 2,
+    MemoryLimitExceeded = 3,
+}
+
+#[repr(C)]
+#[derive(FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct SleepResult {
+    pub future_resource_id: u64,
+}
+
+#[derive(TryFromPrimitive)]
+#[repr(u64)]
+pub enum SleepResultCode {
+    Ok = 0,
+    FailedToAccessMemory = 1,
+    ResultAddrOutOfMemoryBounds = 2,
+    MemoryLimitExceeded = 3,
 }
 
 #[repr(C)]
@@ -95,6 +126,7 @@ pub enum HttpFrameSerializeResultCode {
     NotFound = 1,
     FailedToAccessMemory = 2,
     ResultAddrOutOfMemoryBounds = 3,
+    MemoryLimitExceeded = 4,
 }
 
 #[repr(C)]
@@ -244,6 +276,7 @@ pub enum AbiOperationResultCode {
     FailedToAccessMemory = 1,
     ResultAddrOutOfMemoryBounds = 2,
     InternalRuntimeAssertionError = 3,
+    MemoryLimitExceeded = 4,
 }
 
 #[derive(TryFromPrimitive)]
@@ -254,6 +287,7 @@ pub enum FetchResultPollResultCode {
     ResultAddrOutOfMemoryBounds = 2,
     InternalRuntimeAssertionError = 3,
     ResourceNotFound = 4,
+    MemoryLimitExceeded = 5,
 }
 
 #[derive(TryFromPrimitive)]
@@ -264,6 +298,7 @@ pub enum FetchResultSerializeResultCode {
     ResultAddrOutOfMemoryBounds = 2,
     InternalRuntimeAssertionError = 3,
     ResourceNotFound = 4,
+    MemoryLimitExceeded = 5,
 }
 
 #[derive(TryFromPrimitive)]

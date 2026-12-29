@@ -8,6 +8,7 @@ pub(crate) use self::{
     resource::{
         RESOURCE_SET,
         HostUnitFuture,
+        UnitFuturePollError,
         BytesResource,
     },
 };
@@ -228,10 +229,10 @@ pub extern "C" fn _fx_function_response_poll(resource_id: u64) -> u64 {
 #[link(wasm_import_module = "fx")]
 unsafe extern "C" {
     pub(crate) fn fx_log(req_addr: i64, req_len: i64);
-    pub(crate) fn fx_sleep(sleep_millis: u64) -> u64;
+    pub(crate) fn fx_sleep(sleep_millis: u64, result_addr: u64) -> u64;
     pub(crate) fn fx_random(ptr: u64, len: u64) -> u64;
     pub(crate) fn fx_time() -> u64;
-    pub(crate) fn fx_fetch(req_addr: u64, req_len: u64) -> u64;
+    pub(crate) fn fx_fetch(req_addr: u64, req_len: u64, result_addr: u64) -> u64;
     pub(crate) fn fx_metrics_counter_register(req_addr: u64, req_len: u64, result_addr: u64) -> u64;
     pub(crate) fn fx_metrics_counter_increment(metric_id: u64, delta: u64);
     pub(crate) fn fx_env_len(key_ptr: u64, key_len: u64, result_addr: u64) -> u64;

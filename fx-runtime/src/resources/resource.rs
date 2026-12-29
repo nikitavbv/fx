@@ -8,6 +8,7 @@ use {
         effects::{
             fetch::{FetchResultFuture, FetchResultResource, HttpStreamError},
         },
+        function::memory_budget::MemoryBudgeted,
     },
 };
 
@@ -62,13 +63,13 @@ impl From<u64> for FunctionResourceId {
 
 #[derive(Default)]
 pub(crate) struct FunctionResources {
-    pub(crate) bytes: ResourceTable<BytesResourceKey, Vec<u8>>,
-    pub(crate) fetch_request_headers: ResourceTable<FetchRequestHeaderResourceKey, http::Request<Option<HttpBodyResourceKey>>>,
-    pub(crate) unit_futures: ResourceTable<UnitFutureResourceKey, BoxFuture<'static, ()>>,
-    pub(crate) fetch_result_futures: ResourceTable<FetchResultFutureResourceKey, FetchResultFuture>,
-    pub(crate) fetch_results: ResourceTable<FetchResultResourceKey, FetchResultResource>,
-    pub(crate) http_bodies: ResourceTable<HttpBodyResourceKey, HttpBody>,
-    pub(crate) http_frames: ResourceTable<HttpFrameResourceKey, Option<Result<Bytes, HttpStreamError>>>,
+    pub(crate) bytes: ResourceTable<BytesResourceKey, MemoryBudgeted<Vec<u8>>>,
+    pub(crate) fetch_request_headers: ResourceTable<FetchRequestHeaderResourceKey, MemoryBudgeted<http::Request<Option<HttpBodyResourceKey>>>>,
+    pub(crate) unit_futures: ResourceTable<UnitFutureResourceKey, MemoryBudgeted<BoxFuture<'static, ()>>>,
+    pub(crate) fetch_result_futures: ResourceTable<FetchResultFutureResourceKey, MemoryBudgeted<FetchResultFuture>>,
+    pub(crate) fetch_results: ResourceTable<FetchResultResourceKey, MemoryBudgeted<FetchResultResource>>,
+    pub(crate) http_bodies: ResourceTable<HttpBodyResourceKey, MemoryBudgeted<HttpBody>>,
+    pub(crate) http_frames: ResourceTable<HttpFrameResourceKey, MemoryBudgeted<Option<Result<Bytes, HttpStreamError>>>>,
 }
 
 impl FunctionResources {

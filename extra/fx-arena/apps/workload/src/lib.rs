@@ -58,8 +58,8 @@ async fn stream_op() -> impl IntoResponse {
         if idx >= 4 {
             return None;
         }
-        if idx > 0 {
-            sleep(Duration::from_millis(5)).await;
+        if idx > 0 && sleep(Duration::from_millis(5)).await.is_err() {
+            return None;
         }
         Some((Ok::<Bytes, Infallible>(Bytes::from(format!("chunk-{idx}\n"))), idx + 1))
     });

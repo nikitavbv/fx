@@ -1,11 +1,11 @@
 use {
-    std::{fmt, task::Poll, rc::Rc, pin::Pin, cell::RefCell, time::{Instant, Duration}},
+    std::{task::Poll, rc::Rc, pin::Pin},
     futures::{future::LocalBoxFuture, FutureExt},
     crate::{
         function::instance::{
             FunctionInstance,
             background_task_poll::BackgroundTaskPollError,
-            function_response_poll::{FunctionResponsePollError, FunctionResponsePollProgress},
+            function_response_poll::FunctionResponsePollError,
         },
         resources::FunctionResourceId,
         tasks::management::{ManagementMessage, RequestEvent, RequestEventMessage, runtime_state::FunctionResponsePollState},
@@ -62,7 +62,6 @@ pub(crate) struct FunctionResponseFuture {
     inner: LocalBoxFuture<'static, Poll<Result<http::Response<HttpBody>, FunctionResponsePollError>>>,
     instance: Rc<FunctionInstance>,
     resource_id: FunctionResourceId,
-    progress_tracker: Rc<RefCell<FunctionResponseFuturePollProgress>>,
     management_tx: flume::Sender<ManagementMessage>,
     function_id: FunctionId,
     request_id: Option<String>,
@@ -103,7 +102,6 @@ impl FunctionResponseFuture {
     pub(crate) fn new(
         instance: Rc<FunctionInstance>,
         resource_id: FunctionResourceId,
-        progress_tracker: Rc<RefCell<FunctionResponseFuturePollProgress>>,
         management_tx: flume::Sender<ManagementMessage>,
         function_id: FunctionId,
         request_id: Option<String>,
@@ -111,10 +109,9 @@ impl FunctionResponseFuture {
         report_poll(&management_tx, &function_id, &request_id, FunctionResponsePollState::NewPollCallCreated);
 
         Self {
-            inner: Self::start_new_poll_call(instance.clone(), resource_id.clone(), progress_tracker.clone(), management_tx.clone(), function_id.clone(), request_id.clone()),
+            inner: Self::start_new_poll_call(instance.clone(), resource_id.clone(), management_tx.clone(), function_id.clone(), request_id.clone()),
             instance,
             resource_id,
-            progress_tracker,
             management_tx,
             function_id,
             request_id,
@@ -125,31 +122,18 @@ impl FunctionResponseFuture {
     fn start_new_poll_call(
         instance: Rc<FunctionInstance>,
         resource_id: FunctionResourceId,
-        progress_tracker: Rc<RefCell<FunctionResponseFuturePollProgress>>,
         management_tx: flume::Sender<ManagementMessage>,
         function_id: FunctionId,
         request_id: Option<String>,
     ) -> LocalBoxFuture<'static, Poll<Result<http::Response<HttpBody>, FunctionResponsePollError>>> {
         async move {
-            *progress_tracker.borrow_mut() = FunctionResponseFuturePollProgress::NewPollStarted;
             let waker = std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
 
-            let function_response_poll_progress = Rc::new(RefCell::new(FunctionResponsePollProgress::Init));
-            let started_at = Instant::now();
-            *progress_tracker.borrow_mut() = FunctionResponseFuturePollProgress::PollStarted {
-                progress: function_response_poll_progress.clone(),
-                started_at,
-            };
             report_poll(&management_tx, &function_id, &request_id, FunctionResponsePollState::PollStarted);
 
-            let result = instance.function_response_poll(&resource_id, waker, function_response_poll_progress, request_id.clone()).await;
-            let finished_at = Instant::now();
+            let result = instance.function_response_poll(&resource_id, waker, request_id.clone()).await;
 
             report_poll(&management_tx, &function_id, &request_id, FunctionResponsePollState::PollDone);
-            *progress_tracker.borrow_mut() = FunctionResponseFuturePollProgress::PollDone {
-                elapsed: finished_at - started_at,
-                finished_at,
-            };
 
             result
         }.boxed_local()
@@ -168,7 +152,6 @@ impl Future for FunctionResponseFuture {
                 self.inner = Self::start_new_poll_call(
                     self.instance.clone(),
                     self.resource_id.clone(),
-                    self.progress_tracker.clone(),
                     self.management_tx.clone(),
                     self.function_id.clone(),
                     self.request_id.clone(),
@@ -186,39 +169,6 @@ impl Future for FunctionResponseFuture {
                 self.completed = true;
                 Poll::Ready(Ok(v))
             },
-        }
-    }
-}
-
-#[allow(dead_code)] // dead code is allowed because nested fields are used in Debug.
-pub(crate) enum FunctionResponseFuturePollProgress {
-    Init,
-    NewPollStarted,
-    PollStarted {
-        progress: Rc<RefCell<FunctionResponsePollProgress>>,
-        started_at: Instant,
-    },
-    PollDone {
-        elapsed: Duration,
-        finished_at: Instant,
-    },
-}
-
-impl fmt::Debug for FunctionResponseFuturePollProgress {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Init => f.write_str("Init"),
-            Self::NewPollStarted => f.write_str("NewPollStarted"),
-            Self::PollStarted { progress, started_at } => f
-                .debug_struct("PollStarted")
-                .field("progress", progress)
-                .field("started_ago", &started_at.elapsed())
-                .finish(),
-            Self::PollDone { elapsed, finished_at } => f
-                .debug_struct("PollDone")
-                .field("elapsed", elapsed)
-                .field("finished_ago", &finished_at.elapsed())
-                .finish(),
         }
     }
 }

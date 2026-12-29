@@ -15,7 +15,7 @@ use {
             instance::{FunctionInstance, FunctionFramePollFuture, FunctionFramePollError, FunctionFrame},
             resource::FunctionStreamResourceId,
         },
-        effects::fetch::HttpStreamError,
+        effects::fetch::{FetchTracker, HttpStreamError},
         tasks::{
             worker::LocalWorkerController,
             management::{ManagementMessage, FunctionInvokedMessage, RequestEvent, RequestEventMessage},
@@ -172,6 +172,11 @@ impl hyper::service::Service<hyper::Request<hyper::body::Incoming>> for HttpHand
                         *response.status_mut() = StatusCode::GATEWAY_TIMEOUT;
                         response
                     },
+                    FunctionDeploymentHandleRequestError::FunctionMemoryLimitExceeded => {
+                        let mut response = http::Response::new(HttpBody::for_bytes(Bytes::from("function exceeded memory limit.\n")));
+                        *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+                        response
+                    },
                     FunctionDeploymentHandleRequestError::FunctionIncorrectResponse => {
                         let mut response = http::Response::new(HttpBody::for_bytes(Bytes::from("function returned incorrect response.\n")));
                         *response.status_mut() = StatusCode::BAD_GATEWAY;
@@ -257,7 +262,9 @@ fn format_pending_fetches(deployment: &FunctionDeployment) -> String {
 
 pub(crate) struct HttpBody {
     pub(crate) inner: HttpBodyInner,
+    buffered_bytes: usize,
     tracker: Option<RequestTracker>,
+    fetch_tracker: Option<FetchTracker>,
 }
 
 pub(crate) struct RequestTracker {
@@ -293,7 +300,28 @@ impl Drop for RequestTracker {
 }
 impl HttpBody {
     pub fn for_bytes(bytes: Bytes) -> Self {
-        Self::for_stream(futures::stream::once(async { Ok(bytes) }).boxed())
+        let len = bytes.len();
+        let mut body = Self::for_stream(futures::stream::once(async { Ok(bytes) }).boxed());
+        body.buffered_bytes = len;
+        body
+    }
+
+    pub(crate) fn buffered_bytes(&self) -> usize {
+        self.buffered_bytes
+    }
+
+    pub(crate) fn clear_buffered_bytes(&mut self) {
+        self.buffered_bytes = 0;
+    }
+
+    pub(crate) fn set_fetch_tracker(&mut self, tracker: FetchTracker) {
+        self.fetch_tracker = Some(tracker);
+    }
+
+    pub(crate) fn finish_fetch_tracker(&mut self) {
+        if let Some(tracker) = self.fetch_tracker.as_mut() {
+            tracker.finish();
+        }
     }
 
     pub fn with_tracker(mut self, tracker: RequestTracker) -> Self {
@@ -304,14 +332,18 @@ impl HttpBody {
     pub fn for_function_stream(local_worker: LocalWorkerController, instance: Rc<FunctionInstance>, resource: FunctionStreamResourceId, request_id: Option<String>) -> Self {
         Self {
             inner: HttpBodyInner::FunctionStream(SendWrapper::new(FunctionStreamReader::new(local_worker, instance, resource, request_id))),
+            buffered_bytes: 0,
             tracker: None,
+            fetch_tracker: None,
         }
     }
 
     pub fn for_stream(stream: BoxStream<'static, Result<Bytes, HttpStreamError>>) -> Self {
         Self {
             inner: HttpBodyInner::Stream(stream),
+            buffered_bytes: 0,
             tracker: None,
+            fetch_tracker: None,
         }
     }
 }
@@ -339,8 +371,15 @@ impl hyper::body::Body for HttpBody {
                 )),
         };
 
-        if let (Poll::Ready(None), Some(tracker)) = (&result, self.tracker.as_mut()) {
-            tracker.finish();
+        if let Poll::Ready(Some(_)) = &result {
+            self.buffered_bytes = 0;
+        } else if let Poll::Ready(None) = &result {
+            if let Some(tracker) = self.tracker.as_mut() {
+                tracker.finish();
+            }
+            if let Some(tracker) = self.fetch_tracker.as_mut() {
+                tracker.finish();
+            }
         }
 
         result

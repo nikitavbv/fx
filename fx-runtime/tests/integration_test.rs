@@ -1112,6 +1112,17 @@ async fn test_limits_memory() {
 }
 
 #[tokio::test]
+async fn test_limits_host_memory() {
+    let client = init_fx_server().await;
+
+    let result = client.get("/test/limits/host-memory").header("Host", "host-memory-limit.fx.local").send().await.unwrap();
+    let status = result.status();
+    let body = result.text().await.unwrap();
+    assert!(status.is_success(), "expected host memory limit error to be handled gracefully, got {status}: {body}");
+    assert_eq!("ok", body);
+}
+
+#[tokio::test]
 async fn preemption() {
     let test_port = 8081;
     let introspection_port = 9000;
@@ -2808,6 +2819,15 @@ async fn init_fx_server() -> TestClient {
                             .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
                             .with_limits(LimitsConfig::new().with_memory_bytes(128 * 1024 * 1024))
                     ).await;
+
+                    server.deploy_function(
+                        FunctionId::new("test-app-host-memory-limit"),
+                        FunctionConfig::new("/tmp/fx/functions/test-app-host-memory-limit.fx.yaml".into())
+                            .with_trigger_http(Some("host-memory-limit.fx.local".to_owned()))
+                            .with_binding_kv("test-namespace".to_owned(), "host-memory-limit-ns".to_owned())
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+                            .with_limits(LimitsConfig::new().with_memory_bytes(32 * 1024 * 1024))
+                    ).await.unwrap();
 
                     server.deploy_function(
                         FunctionId::new("test-app-memory-leak"),

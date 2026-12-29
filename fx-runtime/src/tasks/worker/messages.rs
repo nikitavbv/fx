@@ -87,6 +87,9 @@ pub(crate) enum FunctionInvokeError {
     #[error("function is busy handling other requests and cannot accept new requests")]
     FunctionBusy,
 
+    #[error("function exceeded memory limit")]
+    FunctionMemoryLimitExceeded,
+
     #[error("function returned incorrect response")]
     FunctionIncorrectResponse,
 
@@ -106,6 +109,7 @@ impl From<FunctionDeploymentHandleRequestError> for FunctionInvokeError {
             FunctionDeploymentHandleRequestError::AssertionError => Self::InternalRuntimeAssertionError,
             FunctionDeploymentHandleRequestError::RuntimeTimeout => Self::InternalRuntimeTimeoutError,
             FunctionDeploymentHandleRequestError::FunctionBusy => Self::FunctionBusy,
+            FunctionDeploymentHandleRequestError::FunctionMemoryLimitExceeded => Self::FunctionMemoryLimitExceeded,
             FunctionDeploymentHandleRequestError::FunctionPanicked => Self::FunctionPanicked,
             FunctionDeploymentHandleRequestError::FunctionCrashed => Self::FunctionCrashed,
             FunctionDeploymentHandleRequestError::FunctionIncorrectResponse => Self::FunctionIncorrectResponse,

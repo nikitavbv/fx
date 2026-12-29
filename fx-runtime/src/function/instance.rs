@@ -24,7 +24,11 @@ use {
         },
         triggers::http::HttpBody,
     },
-    super::{FunctionId, deployment::DeploymentDropGuard},
+    super::{
+        FunctionId,
+        deployment::DeploymentDropGuard,
+        memory_budget::{InstanceMemoryLimiter, MemoryBudget, MemoryBudgeted, MemoryLimitExceeded},
+    },
     self::store_lock::StoreLockAcquireError,
 };
 
@@ -309,6 +313,8 @@ pub(crate) mod invoke_http_trigger {
     pub(crate) enum InvokeError {
         #[error("function is busy handling other requests and cannot accept new request")]
         Busy,
+        #[error("function exceeded memory limit")]
+        MemoryLimitExceeded,
         #[error("function panicked when invoked")]
         Panicked,
         #[error("function stopped with unknown wasm trap when invoked")]
@@ -338,7 +344,21 @@ pub(crate) mod invoke_http_trigger {
                 };
                 let resource_id = {
                     let data = store.data_mut();
-                    data.resource_set.fetch_request_headers.insert(http::Request::from_parts(header.into_parts().0, body.map(|v| data.resource_set.http_bodies.insert(v))))
+                    let body_key = match body {
+                        Some(v) => Some(data.resource_set.http_bodies.insert(
+                            data.memory_budget.try_wrap(v).map_err(|MemoryLimitExceeded| InvokeError::MemoryLimitExceeded)?,
+                        )),
+                        None => None,
+                    };
+                    match data.memory_budget.try_wrap(http::Request::from_parts(header.into_parts().0, body_key.clone())) {
+                        Ok(budgeted) => data.resource_set.fetch_request_headers.insert(budgeted),
+                        Err(MemoryLimitExceeded) => {
+                            if let Some(body_key) = body_key {
+                                data.resource_set.http_bodies.remove(body_key);
+                            }
+                            return Err(InvokeError::MemoryLimitExceeded);
+                        }
+                    }
                 };
                 store.set_epoch_deadline(SCHEDULING_YIELD_INTERVALS);
                 started.set(true);
@@ -441,26 +461,17 @@ pub(crate) mod function_response_poll {
         }
     }
 
-    #[allow(dead_code)] // nested fields are used in debug outputs
-    #[derive(Debug)]
-    pub(crate) enum FunctionResponsePollProgress {
-        Init,
-        StoreLockObtained(Rc<RefCell<FunctionProgressTracker>>),
-        FunctionResponsePollCalled,
-    }
-
     impl FunctionInstance {
         pub(crate) fn function_response_poll(
             self: &Rc<Self>,
             resource_id: &FunctionResourceId,
             waker: Waker,
-            progress: Rc<RefCell<FunctionResponsePollProgress>>,
             request_id: Option<String>,
         ) -> impl Future<Output = Poll<Result<http::Response<HttpBody>, FunctionResponsePollError>>> + 'static {
             let instance = self.clone();
             let resource_id = resource_id.clone();
             UncancellableWasmCall::new(move |started, _cancelled| async move {
-                instance.function_response_poll_inner(&resource_id, waker, progress, request_id, &started).await
+                instance.function_response_poll_inner(&resource_id, waker, request_id, &started).await
             }.boxed_local())
         }
 
@@ -468,7 +479,6 @@ pub(crate) mod function_response_poll {
             &self,
             resource_id: &FunctionResourceId,
             waker: Waker,
-            progress: Rc<RefCell<FunctionResponsePollProgress>>,
             request_id: Option<String>,
             started: &Cell<bool>,
         ) -> Poll<Result<http::Response<HttpBody>, FunctionResponsePollError>> {
@@ -476,22 +486,17 @@ pub(crate) mod function_response_poll {
                 Ok(v) => v,
                 Err(StoreLockAcquireError::LockAcquireTimeout) => return Poll::Ready(Err(FunctionResponsePollError::StoreLockAcquireTimeout)),
             };
-            *progress.borrow_mut() = FunctionResponsePollProgress::StoreLockObtained({
+            {
                 let data = store.data_mut();
                 data.waker = Some(waker);
                 data.preempted = false;
                 data.current_request_id = request_id;
-
-                let progress_tracker = Rc::new(RefCell::new(FunctionProgressTracker::Init));
-                *data.progress_tracker = progress_tracker.clone();
-                progress_tracker
-            });
+            }
 
             started.set(true);
             let result = self.fn_function_response_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
                 .map_err(|err| self.handle_call_error(err))
                 .map_err(FunctionResponsePollError::from);
-            *progress.borrow_mut() = FunctionResponsePollProgress::FunctionResponsePollCalled;
 
             let async_operation_addr = match result {
                 Ok(v) => v,
@@ -535,6 +540,7 @@ pub(crate) mod function_response_poll {
                             store.data().current_request_id.clone(),
                         ),
                         abi_http_capnp::http_response::body::Which::HostResourceId(resource_id) => store.data_mut().resource_set.http_bodies.remove(resource_id.into())
+                            .map(MemoryBudgeted::into_inner)
                             .ok_or(FunctionResponsePollError::HostResourceNotFound)?,
                     };
 
@@ -608,13 +614,13 @@ impl From<function_instance_state_new::InitError> for FunctionInstanceInitError 
 }
 
 pub(crate) struct FunctionInstanceState {
-    limits: wasmtime::StoreLimits,
+    limits: InstanceMemoryLimiter,
+    pub(crate) memory_budget: MemoryBudget,
 
     pub(crate) self_instance: send_wrapper::SendWrapper<Weak<FunctionInstance>>,
 
     pub(crate) waker: Option<Waker>,
     pub(crate) preempted: bool,
-    pub(crate) progress_tracker: send_wrapper::SendWrapper<Rc<RefCell<FunctionProgressTracker>>>,
     pub(crate) runtime_services: RuntimeServices,
 
     pub(crate) function_id: FunctionId,
@@ -654,12 +660,8 @@ pub mod function_instance_state_new {
             function_id: FunctionId,
             bindings: InstanceBindings,
         ) -> Result<Self, InitError> {
-            let limits = wasmtime::StoreLimitsBuilder::new();
-
-            let limits = match limit_memory_bytes {
-                Some(limit_bytes) => limits.memory_size(limit_bytes).memories(1),
-                None => limits,
-            };
+            let memory_budget = MemoryBudget::new(limit_memory_bytes);
+            let limits = InstanceMemoryLimiter::new(memory_budget.clone(), limit_memory_bytes);
 
             let http_client = bindings
                 .network
@@ -667,13 +669,13 @@ pub mod function_instance_state_new {
                 .map_err(|_| InitError::InternalRuntimeAssertionError)?;
 
             Ok(Self {
-                limits: limits.build(),
+                limits,
+                memory_budget,
 
                 self_instance: send_wrapper::SendWrapper::new(Weak::new()),
 
                 waker: None,
                 preempted: false,
-                progress_tracker: send_wrapper::SendWrapper::new(Rc::new(RefCell::new(FunctionProgressTracker::Init))),
                 runtime_services,
 
                 function_id,
@@ -852,17 +854,6 @@ impl From<wasmtime::Error> for WasmFunctionCallError {
             }
         }
     }
-}
-
-#[derive(Debug)]
-pub enum FunctionProgressTracker {
-    Init,
-    Fetch,
-    UnitFuturePoll,
-    FetchResultFuturePoll,
-    HttpBodyFramePoll,
-    BodyDrop,
-    HttpBodySerialize,
 }
 
 /// Runs a WASM `call_async` inline on the normal path, and only moves it onto

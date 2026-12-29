@@ -12,6 +12,8 @@ use {
         capnp,
         abi_http_capnp,
         abi::{
+            FetchResult,
+            FetchResultCode,
             FetchResultFuturePollResult,
             FetchResultSerializeResult,
             HttpBodyPollFrameResult,
@@ -164,6 +166,7 @@ impl FetchRequestHeaderResource {
 
             match FetchRequestHeaderSerializeResultCode::try_from(unsafe { crate::sys::fx_fetch_request_header_serialize(id.consume_for_ffi(), result.as_ptr() as u64) }) {
                 Ok(FetchRequestHeaderSerializeResultCode::Ok) => {},
+                Ok(FetchRequestHeaderSerializeResultCode::MemoryLimitExceeded) => panic!("memory limit exceeded while serializing request headers"),
                 Ok(FetchRequestHeaderSerializeResultCode::FailedToAccessMemory)
                 | Ok(FetchRequestHeaderSerializeResultCode::ArgumentOutOfMemoryBounds)
                 | Ok(FetchRequestHeaderSerializeResultCode::ResourceNotFound)
@@ -350,6 +353,7 @@ impl Stream for HttpBody {
 
                 match AbiOperationResultCode::try_from(unsafe { fx_http_body_poll_frame(*resource_id, result.as_mut_ptr() as u64) }) {
                     Ok(AbiOperationResultCode::Ok) => {},
+                    Ok(AbiOperationResultCode::MemoryLimitExceeded) => return std::task::Poll::Ready(Some(Err(HttpBodyStreamError::MemoryLimitExceeded))),
                     Ok(AbiOperationResultCode::InternalRuntimeAssertionError) => return std::task::Poll::Ready(Some(Err(HttpBodyStreamError::InternalRuntimeError))),
                     Ok(AbiOperationResultCode::FailedToAccessMemory) | Ok(AbiOperationResultCode::ResultAddrOutOfMemoryBounds) | Err(_) => return std::task::Poll::Ready(Some(Err(HttpBodyStreamError::InternalSdkError))),
                 }
@@ -363,6 +367,7 @@ impl Stream for HttpBody {
 
                         match HttpFrameSerializeResultCode::try_from(unsafe { fx_http_frame_serialize(resource_id, result.as_mut_ptr() as u64) }) {
                             Ok(HttpFrameSerializeResultCode::Ok) => {},
+                            Ok(HttpFrameSerializeResultCode::MemoryLimitExceeded) => return std::task::Poll::Ready(Some(Err(HttpBodyStreamError::MemoryLimitExceeded))),
                             _other => return std::task::Poll::Ready(Some(Err(HttpBodyStreamError::InternalSdkError))),
                         }
 
@@ -414,6 +419,8 @@ pub enum HttpBodyStreamError {
     AbiAssertionError,
     #[error("failed to read http stream")]
     FailedToRead,
+    #[error("memory limit exceeded")]
+    MemoryLimitExceeded,
     #[error("internal sdk error while reading http stream")]
     InternalSdkError,
     #[error("internal error on runtime side")]
@@ -462,9 +469,17 @@ pub async fn fetch(mut request: HttpRequest) -> Result<HttpResponse, FetchError>
         capnp::serialize::write_message_to_words(&message)
     };
 
-    FetchResultFuture(
-        unsafe { fx_fetch(fetch.as_ptr() as u64, fetch.len() as u64) }
-    ).await
+    let mut result = std::mem::MaybeUninit::<FetchResult>::zeroed();
+    match FetchResultCode::try_from(unsafe { fx_fetch(fetch.as_ptr() as u64, fetch.len() as u64, result.as_mut_ptr() as u64) }) {
+        Ok(FetchResultCode::Ok) => {}
+        Ok(FetchResultCode::MemoryLimitExceeded) => return Err(FetchError::MemoryLimitExceeded),
+        Ok(FetchResultCode::FailedToAccessMemory)
+        | Ok(FetchResultCode::ResultAddrOutOfMemoryBounds)
+        | Err(_) => return Err(FetchError::InternalSdkError),
+    }
+
+    let result = unsafe { result.assume_init() };
+    FetchResultFuture(result.future_resource_id).await
 }
 
 struct FetchResultFuture(u64);
@@ -483,6 +498,7 @@ impl Future for FetchResultFuture {
 
         match FetchResultPollResultCode::try_from(unsafe { fx_fetch_result_future_poll(self.0, result.as_mut_ptr() as u64) }) {
             Ok(FetchResultPollResultCode::Ok) => {},
+            Ok(FetchResultPollResultCode::MemoryLimitExceeded) => return std::task::Poll::Ready(Err(FetchError::MemoryLimitExceeded)),
             Ok(FetchResultPollResultCode::InternalRuntimeAssertionError) => return std::task::Poll::Ready(Err(FetchError::RuntimeInternalError)),
             Ok(FetchResultPollResultCode::FailedToAccessMemory)
             | Ok(FetchResultPollResultCode::ResultAddrOutOfMemoryBounds)
@@ -499,6 +515,7 @@ impl Future for FetchResultFuture {
 
                 match FetchResultSerializeResultCode::try_from(unsafe { fx_fetch_result_serialize(result.fetch_result_resource_id, serialization_result.as_mut_ptr() as u64) }) {
                     Ok(FetchResultSerializeResultCode::Ok) => {},
+                    Ok(FetchResultSerializeResultCode::MemoryLimitExceeded) => return std::task::Poll::Ready(Err(FetchError::MemoryLimitExceeded)),
                     Ok(FetchResultSerializeResultCode::InternalRuntimeAssertionError) => return std::task::Poll::Ready(Err(FetchError::RuntimeInternalError)),
                     Ok(FetchResultSerializeResultCode::FailedToAccessMemory)
                     | Ok(FetchResultSerializeResultCode::ResultAddrOutOfMemoryBounds)
@@ -541,6 +558,7 @@ impl Future for FetchResultFuture {
                             | abi_http_capnp::fetch_error::error::Which::BodyHostResourceIdNotFound(()) => FetchError::InternalSdkError,
                             abi_http_capnp::fetch_error::error::ConnectionFailed(()) => FetchError::ConnectionFailed,
                             abi_http_capnp::fetch_error::error::NetworkPolicyDenied(()) => FetchError::NetworkPolicyDenied,
+                            abi_http_capnp::fetch_error::error::MemoryLimitExceeded(()) => FetchError::MemoryLimitExceeded,
                             abi_http_capnp::fetch_error::error::ConnectionTimeout(()) => FetchError::ConnectionTimeout,
                             abi_http_capnp::fetch_error::error::ResponseTimeout(()) => FetchError::ResponseTimeout,
                             abi_http_capnp::fetch_error::error::Which::FunctionNotFound(()) => FetchError::FunctionNotFound,
@@ -566,6 +584,8 @@ pub enum FetchError {
     ConnectionFailed,
     #[error("request denied by network policy")]
     NetworkPolicyDenied,
+    #[error("memory limit exceeded")]
+    MemoryLimitExceeded,
     #[error("connection timeout")]
     ConnectionTimeout,
     #[error("response timeout")]

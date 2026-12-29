@@ -89,6 +89,9 @@ pub(crate) enum WorkersControllerFunctionInvokeError {
     #[error("function is busy handling other requests and cannot accept a new one")]
     FunctionBusy,
 
+    #[error("function exceeded memory limit")]
+    FunctionMemoryLimitExceeded,
+
     #[error("function returned incorrect response")]
     FunctionIncorrectResponse,
 
@@ -106,6 +109,7 @@ impl From<FunctionInvokeError> for WorkersControllerFunctionInvokeError {
             FunctionInvokeError::FunctionPanicked => Self::FunctionPanicked,
             FunctionInvokeError::FunctionCrashed => Self::FunctionCrashed,
             FunctionInvokeError::FunctionBusy => Self::FunctionBusy,
+            FunctionInvokeError::FunctionMemoryLimitExceeded => Self::FunctionMemoryLimitExceeded,
             FunctionInvokeError::FunctionIncorrectResponse => Self::FunctionIncorrectResponse,
             FunctionInvokeError::InternalRuntimeAssertionError => Self::InternalRuntimeAssertionError,
             FunctionInvokeError::InternalRuntimeTimeoutError => Self::InternalRuntimeTimeoutError,
@@ -150,6 +154,9 @@ pub(crate) mod local_worker_controller {
             #[error("function is busy handling other requests and cannot accept new requests")]
             FunctionBusy,
 
+            #[error("function exceeded memory limit")]
+            FunctionMemoryLimitExceeded,
+
             #[error("function returned incorrect response")]
             FunctionIncorrectResponse,
 
@@ -172,6 +179,7 @@ pub(crate) mod local_worker_controller {
                     SourceError::FunctionPanicked => Self::FunctionPanicked,
                     SourceError::FunctionCrashed => Self::FunctionCrashed,
                     SourceError::FunctionBusy => Self::FunctionBusy,
+                    SourceError::FunctionMemoryLimitExceeded => Self::FunctionMemoryLimitExceeded,
                     SourceError::FunctionIncorrectResponse => Self::FunctionIncorrectResponse,
                     SourceError::InternalRuntimeAssertionError => Self::InternalRuntimeAssertionError,
                     SourceError::InternalRuntimeTimeoutError => Self::InternalRuntimeTimeoutError,

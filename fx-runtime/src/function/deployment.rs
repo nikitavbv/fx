@@ -5,7 +5,7 @@ use {
     serde::{Serialize, Deserialize},
     crate::{
         triggers::http::HttpBody,
-        resources::future::{FunctionBackgroundTask, FunctionResponseFuture, FunctionResponseFuturePollProgress},
+        resources::future::{FunctionBackgroundTask, FunctionResponseFuture},
         function::instance::{RuntimeServices, InstanceBindings, function_response_poll::FunctionResponsePollError},
         tasks::{
             management::ManagementMessage,
@@ -182,19 +182,15 @@ impl FunctionDeployment {
 pub(crate) mod handle_request {
     use super::*;
 
-    #[allow(dead_code)] // `progress` is read by debugging helpers only
     pub(crate) struct RequestHandleFuture {
         inner: Pin<Box<dyn Future<Output = Result<http::Response<HttpBody>, FunctionDeploymentHandleRequestError>>>>,
-        pub(crate) progress: Rc<RefCell<RequestHandleProgress>>,
     }
 
     impl RequestHandleFuture {
         fn new(deployment: Rc<FunctionDeployment>, request_id: Option<String>, header: http::Request<()>, body: Option<HttpBody>) -> Self {
             let instance = deployment.instance.clone();
-            let progress = Rc::new(RefCell::new(RequestHandleProgress::Init));
 
             let inner = {
-                let progress = progress.clone();
                 let management = deployment.management.clone();
                 let function_id = deployment.function_id.clone();
 
@@ -209,7 +205,6 @@ pub(crate) mod handle_request {
                     } else {
                         instance.borrow().clone()
                     };
-                    *progress.borrow_mut() = RequestHandleProgress::InstanceReady;
 
                     debug!("inside request handling");
                     let response_resource_id = match instance.invoke_http_trigger(header, body).await.map_err(FunctionDeploymentHandleRequestError::from) {
@@ -221,17 +216,13 @@ pub(crate) mod handle_request {
                         Err(err) => return Err(err),
                     };
 
-                    let future_response_polling_progress = Rc::new(RefCell::new(FunctionResponseFuturePollProgress::Init));
-                    *progress.borrow_mut() = RequestHandleProgress::FunctionResponsePolling(future_response_polling_progress.clone());
                     let result = FunctionResponseFuture::new(
                         instance.clone(),
                         response_resource_id,
-                        future_response_polling_progress,
                         management.clone(),
                         function_id.clone(),
                         request_id.clone(),
                     ).await;
-                    *progress.borrow_mut() = RequestHandleProgress::FunctionResponseReady;
 
                     {
                         let mut function_state = instance.store.lock().await;
@@ -242,10 +233,9 @@ pub(crate) mod handle_request {
                         }
                         debug!("drained background tasks");
                     }
-                    *progress.borrow_mut() = RequestHandleProgress::BackgroundTasksSpawned;
 
                     debug!("function future created");
-                    let result = result
+                    result
                         .map_err(|err| match err {
                             FunctionResponsePollError::AssertionError => FunctionDeploymentHandleRequestError::AssertionError,
                             FunctionResponsePollError::FunctionPanicked => FunctionDeploymentHandleRequestError::FunctionPanicked,
@@ -259,16 +249,12 @@ pub(crate) mod handle_request {
                                 error!("store lock acquire timeout when reading function response");
                                 FunctionDeploymentHandleRequestError::RuntimeTimeout
                             }
-                        });
-                    *progress.borrow_mut() = RequestHandleProgress::ResultFutureCreated;
-
-                    result
+                        })
                 })
             };
 
             Self {
                 inner,
-                progress,
             }
         }
     }
@@ -279,17 +265,6 @@ pub(crate) mod handle_request {
         fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
             self.inner.as_mut().poll(cx)
         }
-    }
-
-    #[allow(dead_code)] // dead code is allowed because nested fields are used for Debug only.
-    #[derive(Debug, Clone)]
-    pub(crate) enum RequestHandleProgress {
-        Init,
-        InstanceReady,
-        FunctionResponsePolling(Rc<RefCell<FunctionResponseFuturePollProgress>>),
-        FunctionResponseReady,
-        BackgroundTasksSpawned,
-        ResultFutureCreated,
     }
 
     impl FunctionDeployment {
@@ -329,6 +304,8 @@ pub enum FunctionDeploymentHandleRequestError {
     /// Function is busy handling other requests and cannot accept a new one
     #[error("function busy handling other requests and cannot accept a new one")]
     FunctionBusy,
+    #[error("function exceeded memory limit")]
+    FunctionMemoryLimitExceeded,
     #[error("function returned incorrect response")]
     FunctionIncorrectResponse,
     #[error("failed to create function instance")]
@@ -340,6 +317,7 @@ impl From<crate::function::instance::invoke_http_trigger::InvokeError> for Funct
         use crate::function::instance::invoke_http_trigger::InvokeError;
         match err {
             InvokeError::Busy => Self::FunctionBusy,
+            InvokeError::MemoryLimitExceeded => Self::FunctionMemoryLimitExceeded,
             InvokeError::Panicked => Self::FunctionPanicked,
             InvokeError::Crashed => Self::FunctionCrashed,
         }

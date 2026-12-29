@@ -68,5 +68,6 @@ struct FetchError {
         badRequest @12 :Void;
         failedToReadRequest @13 :Void;
         networkPolicyDenied @14 :Void;
+        memoryLimitExceeded @15 :Void;
     }
 }

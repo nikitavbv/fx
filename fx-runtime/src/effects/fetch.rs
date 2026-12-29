@@ -1,12 +1,11 @@
 use {
     std::{cell::RefCell, rc::Rc, time::Instant},
-    hyper::body::Bytes,
-    futures::{future::LocalBoxFuture, stream::BoxStream, StreamExt},
+    futures::future::LocalBoxFuture,
     send_wrapper::SendWrapper,
     thiserror::Error,
     tracing::warn,
     crate::{
-        function::FunctionId,
+        function::{FunctionId, memory_budget::MemoryBudgeted},
         resources::resource::HttpBodyResourceKey,
         tasks::{
             worker::FunctionInvokeError,
@@ -29,6 +28,8 @@ pub(crate) enum FetchResultError {
     ConnectionFailed,
     #[error("request denied by network policy")]
     NetworkPolicyDenied,
+    #[error("memory limit exceeded")]
+    MemoryLimitExceeded,
     #[error("connection timeout")]
     ConnectionTimeout,
     #[error("response timeout")]
@@ -54,7 +55,7 @@ pub(crate) enum FetchResultError {
     InternalRuntimeTimeoutError,
 }
 
-pub(crate) type FetchResultResource = Result<http::Response<HttpBody>, FetchResultError>;
+pub(crate) type FetchResultResource = Result<MemoryBudgeted<http::Response<HttpBody>>, FetchResultError>;
 
 #[allow(dead_code)] // fields are read by debugging helpers only
 pub(crate) struct FetchResultFuture {
@@ -92,6 +93,7 @@ impl From<FunctionInvokeError> for FetchResultError {
             FunctionInvokeError::FunctionPanicked => Self::FunctionPanicked,
             FunctionInvokeError::FunctionCrashed => Self::FunctionCrashed,
             FunctionInvokeError::FunctionBusy => Self::FunctionBusy,
+            FunctionInvokeError::FunctionMemoryLimitExceeded => Self::MemoryLimitExceeded,
             FunctionInvokeError::FunctionIncorrectResponse => Self::FunctionIncorrectResponse,
             FunctionInvokeError::FunctionInstantiationError => Self::FunctionInstantiationError,
             FunctionInvokeError::InternalRuntimeAssertionError => Self::InternalRuntimeAssertionError,
@@ -108,6 +110,7 @@ impl From<crate::tasks::worker::local_worker_controller::invoke_function::Functi
             SourceError::FunctionPanicked => Self::FunctionPanicked,
             SourceError::FunctionCrashed => Self::FunctionCrashed,
             SourceError::FunctionBusy => Self::FunctionBusy,
+            SourceError::FunctionMemoryLimitExceeded => Self::MemoryLimitExceeded,
             SourceError::RuntimeShutdown => Self::RuntimeShutdown,
             SourceError::FunctionIncorrectResponse => Self::FunctionIncorrectResponse,
             SourceError::InternalRuntimeAssertionError => Self::InternalRuntimeAssertionError,
@@ -136,8 +139,6 @@ pub enum HttpStreamError {
     RequestBodyStreamError,
     #[error("failed to read http request body stream owned by function")]
     FunctionRequestBodyStreamError,
-    #[error("failed to read response body stream")]
-    ResponseBodyStreamError,
 }
 
 pub(crate) fn fetch_finished(management: &flume::Sender<ManagementMessage>, function_id: &FunctionId, fetch_request_id: &str) {
@@ -150,20 +151,19 @@ pub(crate) fn fetch_finished(management: &flume::Sender<ManagementMessage>, func
     }
 }
 
-pub(crate) struct FetchBodyStream {
-    inner: BoxStream<'static, Result<Bytes, HttpStreamError>>,
+pub(crate) struct FetchTracker {
     management_tx: flume::Sender<ManagementMessage>,
     function_id: FunctionId,
     fetch_request_id: String,
     finished: bool,
 }
 
-impl FetchBodyStream {
-    pub(crate) fn new(inner: BoxStream<'static, Result<Bytes, HttpStreamError>>, management_tx: flume::Sender<ManagementMessage>, function_id: FunctionId, fetch_request_id: String) -> Self {
-        Self { inner, management_tx, function_id, fetch_request_id, finished: false }
+impl FetchTracker {
+    pub(crate) fn new(management_tx: flume::Sender<ManagementMessage>, function_id: FunctionId, fetch_request_id: String) -> Self {
+        Self { management_tx, function_id, fetch_request_id, finished: false }
     }
 
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         if !self.finished {
             self.finished = true;
             fetch_finished(&self.management_tx, &self.function_id, &self.fetch_request_id);
@@ -171,21 +171,8 @@ impl FetchBodyStream {
     }
 }
 
-impl Drop for FetchBodyStream {
+impl Drop for FetchTracker {
     fn drop(&mut self) {
         self.finish();
-    }
-}
-
-impl futures::Stream for FetchBodyStream {
-    type Item = Result<Bytes, HttpStreamError>;
-
-    fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
-        let result = self.inner.poll_next_unpin(cx);
-        if let std::task::Poll::Ready(None) = &result {
-            self.finish();
-        }
-
-        result
     }
 }

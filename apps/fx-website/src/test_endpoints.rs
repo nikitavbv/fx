@@ -75,7 +75,7 @@ pub(crate) mod stream {
                 return None;
             }
 
-            sleep(Duration::from_secs(1)).await;
+            sleep(Duration::from_secs(1)).await.unwrap();
 
             Some((Ok::<_, Infallible>(format!("tick {}\n", index + 1)), index + 1))
         });
@@ -91,7 +91,7 @@ pub(crate) mod delay {
     use super::*;
 
     pub(crate) async fn handler(Path(delay): Path<u64>) -> impl IntoResponse {
-        sleep(Duration::from_secs(delay.min(10))).await;
+        sleep(Duration::from_secs(delay.min(10))).await.unwrap();
         "ok.\n"
     }
 }

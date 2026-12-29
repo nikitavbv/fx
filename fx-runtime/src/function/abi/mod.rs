@@ -9,6 +9,7 @@ use {
     std::{task::{Poll, Wake, Waker}, sync::Arc, time::{SystemTime, UNIX_EPOCH, Instant}, str::FromStr, collections::HashMap, rc::Rc, cell::RefCell},
     tokio::time::Duration,
     tracing::{debug, error, warn},
+    bytes::Bytes,
     http::Method,
     http_body_util::{BodyStream, BodyExt},
     wasmtime::{AsContext, AsContextMut},
@@ -17,13 +18,17 @@ use {
     send_wrapper::SendWrapper,
     crate::{
         definitions::network::is_network_policy_denied,
-        effects::fetch::{FetchBodyStream, fetch_finished},
+        effects::fetch::{FetchTracker, fetch_finished},
         tasks::management::{ManagementMessage, FetchEventMessage, FetchEvent, RequestEvent, RequestEventMessage},
         function::FunctionId,
     },
     fx_types::abi::{
         ResourceMoveFromHostResult,
         UnitFuturePollResult,
+        FetchResult,
+        FetchResultCode,
+        SleepResult,
+        SleepResultCode,
         FetchResultFuturePollResult,
         FetchResultSerializeResult,
         HttpBodyPollFrameResult,
@@ -46,7 +51,8 @@ use {
     },
     crate::{
         function::{
-            instance::{FunctionInstanceState, FunctionProgressTracker},
+            instance::FunctionInstanceState,
+            memory_budget::MemoryLimitExceeded,
             abi::function_memory::FunctionMemoryAccessError
         },
         resources::{
@@ -168,37 +174,46 @@ pub(super) fn fx_fetch_request_header_serialize_handler(mut caller: wasmtime::Ca
         request_header.set_value(header_value.as_bytes());
     }
 
+    let body_resource_id = fetch_request_header.into_inner().into_body();
     let mut resource_body = resource.init_body().init_body();
-    match fetch_request_header.into_body() {
+    match &body_resource_id {
         None => resource_body.set_empty(()),
         Some(resource_id) => resource_body.set_host_resource(resource_id.into()),
     }
 
+    let bytes_key = match caller.data().memory_budget.try_wrap(capnp::serialize::write_message_to_words(&message)) {
+        Ok(v) => caller.data_mut().resource_set.bytes.insert(v),
+        Err(MemoryLimitExceeded) => {
+            if let Some(body_resource_id) = body_resource_id {
+                caller.data_mut().resource_set.http_bodies.remove(body_resource_id);
+            }
+            return FetchRequestHeaderSerializeResultCode::MemoryLimitExceeded as u64;
+        }
+    };
     let result = FetchRequestHeaderSerializeResult {
-        resource_id: resource_set.bytes.insert(capnp::serialize::write_message_to_words(&message)).into(),
+        resource_id: (&bytes_key).into(),
     };
 
-    let memory = match function_memory::FunctionMemory::from_caller(&mut caller) {
-        Ok(v) => v,
-        Err(err) => match err {
-            function_memory::FunctionMemoryError::MemoryNotFound
-            | function_memory::FunctionMemoryError::MemoryNotMemory => return FetchRequestHeaderSerializeResultCode::FailedToAccessMemory as u64,
-        },
-    };
-    let mut context = caller.as_context_mut();
-    let mut view = memory.view_mut(&mut context);
-    (match view.write_struct(ptr, result) {
-        Ok(_) => FetchRequestHeaderSerializeResultCode::Ok,
-        Err(err) => match err {
-            function_memory::FunctionMemoryAccessError::OutOfBounds => FetchRequestHeaderSerializeResultCode::ArgumentOutOfMemoryBounds,
-        },
+    (match write_result(&mut caller, ptr, result) {
+        Ok(()) => FetchRequestHeaderSerializeResultCode::Ok,
+        Err(err) => {
+            let resource_set = &mut caller.data_mut().resource_set;
+            resource_set.bytes.remove(bytes_key);
+            if let Some(body_resource_id) = body_resource_id {
+                resource_set.http_bodies.remove(body_resource_id);
+            }
+            match err {
+                WriteResultError::FailedToAccessMemory => FetchRequestHeaderSerializeResultCode::FailedToAccessMemory,
+                WriteResultError::OutOfBounds => FetchRequestHeaderSerializeResultCode::ArgumentOutOfMemoryBounds,
+            }
+        }
     }) as u64
 }
 
 pub(super) fn fx_fetch_request_header_drop_handler(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64) {
     let resource_set = &mut caller.data_mut().resource_set;
     if let Some(fetch_request_header) = resource_set.fetch_request_headers.remove(FetchRequestHeaderResourceKey::from(resource_id))
-        && let Some(body_resource_id) = fetch_request_header.into_body()
+        && let Some(body_resource_id) = fetch_request_header.into_inner().into_body()
     {
         resource_set.http_bodies.remove(body_resource_id);
     }
@@ -303,8 +318,6 @@ fn track_waker(
 }
 
 pub(super) fn fx_unit_future_poll(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64, result_addr: u64) -> u64 {
-    let prev_progress = caller.data_mut().progress_tracker.replace(FunctionProgressTracker::UnitFuturePoll);
-
     let result = {
         let key: UnitFutureResourceKey = resource_id.into();
         let function_state = caller.data_mut();
@@ -352,19 +365,13 @@ pub(super) fn fx_unit_future_poll(mut caller: wasmtime::Caller<'_, FunctionInsta
     };
     let mut context = caller.as_context_mut();
     let mut memory = memory.view_mut(&mut context);
-    let result = (match memory.write_struct(result_addr, result) {
+    (match memory.write_struct(result_addr, result) {
         Ok(()) => UnitFuturePollResultCode::Ok,
         Err(FunctionMemoryAccessError::OutOfBounds) => UnitFuturePollResultCode::ResultAddrOutOfMemoryBounds,
-    }) as u64;
-
-    *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
-
-    result
+    }) as u64
 }
 
 pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64, result_addr: u64) -> u64 {
-    let prev_progress = caller.data_mut().progress_tracker.replace(FunctionProgressTracker::FetchResultFuturePoll);
-
     let result = {
         let function_state = caller.data_mut();
 
@@ -402,31 +409,36 @@ pub(super) fn fx_fetch_result_future_poll(mut caller: wasmtime::Caller<'_, Funct
                         return FetchResultPollResultCode::InternalRuntimeAssertionError as u64
                     },
                 });
-                Poll::Ready(function_state.resource_set.fetch_results.insert(result))
+                match function_state.memory_budget.try_wrap(result) {
+                    Ok(v) => Poll::Ready(function_state.resource_set.fetch_results.insert(v)),
+                    Err(MemoryLimitExceeded) => return FetchResultPollResultCode::MemoryLimitExceeded as u64,
+                }
             }
         }
     };
 
+    let fetch_result_key = match &result {
+        Poll::Ready(key) => Some(key.clone()),
+        Poll::Pending => None,
+    };
     let result = FetchResultFuturePollResult {
         tag: match &result { Poll::Pending => 1, Poll::Ready(_) => 0 },
         _pad: Default::default(),
         fetch_result_resource_id: match result { Poll::Ready(v) => v.into(), Poll::Pending => 0 },
     };
 
-    let memory = match function_memory::FunctionMemory::from_caller(&mut caller) {
-        Ok(v) => v,
-        Err(_) => return FetchResultPollResultCode::FailedToAccessMemory as u64,
-    };
-    let mut context = caller.as_context_mut();
-    let mut view = memory.view_mut(&mut context);
-    let result = (match view.write_struct(result_addr, result) {
+    (match write_result(&mut caller, result_addr, result) {
         Ok(()) => FetchResultPollResultCode::Ok,
-        Err(FunctionMemoryAccessError::OutOfBounds) => FetchResultPollResultCode::ResultAddrOutOfMemoryBounds,
-    }) as u64;
-
-    *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
-
-    result
+        Err(err) => {
+            if let Some(key) = fetch_result_key {
+                caller.data_mut().resource_set.fetch_results.remove(key);
+            }
+            match err {
+                WriteResultError::FailedToAccessMemory => FetchResultPollResultCode::FailedToAccessMemory,
+                WriteResultError::OutOfBounds => FetchResultPollResultCode::ResultAddrOutOfMemoryBounds,
+            }
+        }
+    }) as u64
 }
 
 pub(super) fn fx_fetch_result_future_drop(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64) {
@@ -435,14 +447,19 @@ pub(super) fn fx_fetch_result_future_drop(mut caller: wasmtime::Caller<'_, Funct
 
 pub(super) fn fx_fetch_result_serialize(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64, result_addr: u64) -> u64 {
     let fetch_result = match caller.data_mut().resource_set.fetch_results.remove(resource_id.into()) {
-        Some(v) => v,
+        Some(v) => v.into_inner(),
         None => return FetchResultSerializeResultCode::ResourceNotFound as u64,
     };
 
+    let mut body_key = None;
     let resource = match fetch_result {
-        Ok(response) => {
-            let (parts, body) = response.into_parts();
-            let body = caller.data_mut().resource_set.http_bodies.insert(body);
+        Ok(budgeted_response) => {
+            let (parts, body) = budgeted_response.into_inner().into_parts();
+            let body = match caller.data().memory_budget.try_wrap(body) {
+                Ok(v) => caller.data_mut().resource_set.http_bodies.insert(v),
+                Err(MemoryLimitExceeded) => return FetchResultSerializeResultCode::MemoryLimitExceeded as u64,
+            };
+            body_key = Some(body.clone());
             Ok(FetchResultWithBodyResource::new(parts, body))
         },
         Err(err) => Err(err),
@@ -472,6 +489,7 @@ pub(super) fn fx_fetch_result_serialize(mut caller: wasmtime::Caller<'_, Functio
                 FetchResultError::BodyHostResourceIdNotFound => error_builder.set_body_host_resource_id_not_found(()),
                 FetchResultError::ConnectionFailed => error_builder.set_connection_failed(()),
                 FetchResultError::NetworkPolicyDenied => error_builder.set_network_policy_denied(()),
+                FetchResultError::MemoryLimitExceeded => error_builder.set_memory_limit_exceeded(()),
                 FetchResultError::ConnectionTimeout => error_builder.set_connection_timeout(()),
                 FetchResultError::ResponseTimeout => error_builder.set_response_timeout(()),
                 FetchResultError::FunctionNotFound => error_builder.set_function_not_found(()),
@@ -489,27 +507,37 @@ pub(super) fn fx_fetch_result_serialize(mut caller: wasmtime::Caller<'_, Functio
 
     let bytes = capnp::serialize::write_message_to_words(&message);
     let bytes_length = bytes.len();
-    let bytes_resource_id = caller.data_mut().resource_set.bytes.insert(bytes);
+    let bytes_key = match caller.data().memory_budget.try_wrap(bytes) {
+        Ok(v) => caller.data_mut().resource_set.bytes.insert(v),
+        Err(MemoryLimitExceeded) => {
+            if let Some(body_key) = body_key {
+                caller.data_mut().resource_set.http_bodies.remove(body_key);
+            }
+            return FetchResultSerializeResultCode::MemoryLimitExceeded as u64;
+        }
+    };
     let result = FetchResultSerializeResult {
-        bytes_resource_id: bytes_resource_id.into(),
+        bytes_resource_id: (&bytes_key).into(),
         bytes_length: bytes_length as u64,
     };
 
-    let memory = match function_memory::FunctionMemory::from_caller(&mut caller) {
-        Ok(v) => v,
-        Err(_) => return FetchResultSerializeResultCode::FailedToAccessMemory as u64,
-    };
-    let mut context = caller.as_context_mut();
-    let mut view = memory.view_mut(&mut context);
-    (match view.write_struct(result_addr, result) {
+    (match write_result(&mut caller, result_addr, result) {
         Ok(()) => FetchResultSerializeResultCode::Ok,
-        Err(FunctionMemoryAccessError::OutOfBounds) => FetchResultSerializeResultCode::ResultAddrOutOfMemoryBounds,
+        Err(err) => {
+            let resource_set = &mut caller.data_mut().resource_set;
+            resource_set.bytes.remove(bytes_key);
+            if let Some(body_key) = body_key {
+                resource_set.http_bodies.remove(body_key);
+            }
+            match err {
+                WriteResultError::FailedToAccessMemory => FetchResultSerializeResultCode::FailedToAccessMemory,
+                WriteResultError::OutOfBounds => FetchResultSerializeResultCode::ResultAddrOutOfMemoryBounds,
+            }
+        }
     }) as u64
 }
 
 pub(super) fn fx_http_body_poll_frame(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64, result_addr: u64) -> u64 {
-    let prev_progress = caller.data_mut().progress_tracker.replace(FunctionProgressTracker::HttpBodyFramePoll);
-
     let waker = match caller.data_mut().waker.clone() {
         Some(v) => v,
         None => return AbiOperationResultCode::InternalRuntimeAssertionError as u64,
@@ -523,7 +551,7 @@ pub(super) fn fx_http_body_poll_frame(mut caller: wasmtime::Caller<'_, FunctionI
     );
     let mut cx = std::task::Context::from_waker(&waker);
 
-    let result = match caller.data_mut().resource_set.http_bodies.get_mut(resource_id.into()) {
+    let polled = match caller.data_mut().resource_set.http_bodies.get_mut(resource_id.into()) {
         Some(http_body) => {
             let result = match http_body.inner {
                 HttpBodyInner::Stream(ref mut stream) => stream.poll_next_unpin(&mut cx),
@@ -531,100 +559,120 @@ pub(super) fn fx_http_body_poll_frame(mut caller: wasmtime::Caller<'_, FunctionI
                     .map(|v| v.map(|v| v.map_err(|_| HttpStreamError::FunctionRequestBodyStreamError))),
             };
 
-            Some(result.map(|v| caller.data_mut().resource_set.http_frames.insert(v)))
+            Some(match result {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(None) => {
+                    http_body.finish_fetch_tracker();
+                    Poll::Ready(None)
+                }
+                Poll::Ready(Some(Ok(b))) => {
+                    http_body.clear_buffered_bytes();
+                    http_body.shrink();
+                    Poll::Ready(Some(Ok(b)))
+                }
+                Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
+            })
         },
         None => None,
     };
 
-
-    let memory = match function_memory::FunctionMemory::from_caller(&mut caller) {
-        Ok(v) => v,
-        Err(_) => return AbiOperationResultCode::FailedToAccessMemory as u64,
-    };
-    let mut context = caller.as_context_mut();
-    let mut view = memory.view_mut(&mut context);
-    let result = (match view.write_struct(
-        result_addr,
-        HttpBodyPollFrameResult {
-            tag: match &result { None => 2, Some(Poll::Pending) => 1, Some(Poll::Ready(_)) => 0 },
-            _pad: Default::default(),
-            http_frame_resource_id: match result { Some(Poll::Ready(v)) => v.into(), Some(Poll::Pending) | None => 0 },
+    let result = match polled {
+        None => None,
+        Some(Poll::Pending) => Some(Poll::Pending),
+        Some(Poll::Ready(frame)) => match caller.data().memory_budget.try_wrap(frame) {
+            Ok(v) => Some(Poll::Ready(caller.data_mut().resource_set.http_frames.insert(v))),
+            Err(MemoryLimitExceeded) => return AbiOperationResultCode::MemoryLimitExceeded as u64,
         },
-    ) {
+    };
+
+    let frame_key = match &result {
+        Some(Poll::Ready(key)) => Some(key.clone()),
+        Some(Poll::Pending) | None => None,
+    };
+
+    let output = HttpBodyPollFrameResult {
+        tag: match &result { None => 2, Some(Poll::Pending) => 1, Some(Poll::Ready(_)) => 0 },
+        _pad: Default::default(),
+        http_frame_resource_id: match result { Some(Poll::Ready(v)) => v.into(), Some(Poll::Pending) | None => 0 },
+    };
+    (match write_result(&mut caller, result_addr, output) {
         Ok(()) => AbiOperationResultCode::Ok,
-        Err(FunctionMemoryAccessError::OutOfBounds) => AbiOperationResultCode::ResultAddrOutOfMemoryBounds,
-    }) as u64;
-
-    *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
-
-    result
+        Err(err) => {
+            if let Some(key) = frame_key {
+                caller.data_mut().resource_set.http_frames.remove(key);
+            }
+            match err {
+                WriteResultError::FailedToAccessMemory => AbiOperationResultCode::FailedToAccessMemory,
+                WriteResultError::OutOfBounds => AbiOperationResultCode::ResultAddrOutOfMemoryBounds,
+            }
+        }
+    }) as u64
 }
 
 pub(super) fn fx_http_body_drop(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64) {
-    let prev_progress = caller.data_mut().progress_tracker.replace(FunctionProgressTracker::BodyDrop);
-
     let _ = caller.data_mut().resource_set.http_bodies.remove(resource_id.into());
-
-    *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
 }
 
 pub(super) fn fx_http_frame_serialize(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, resource_id: u64, result_addr: u64) -> u64 {
-    let prev_progress = caller.data_mut().progress_tracker.replace(FunctionProgressTracker::HttpBodySerialize);
-
     let http_frame = match caller.data_mut().resource_set.http_frames.remove(resource_id.into()) {
         Some(v) => v,
-        None => {
-            *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
-            return HttpFrameSerializeResultCode::NotFound as u64;
-        },
+        None => return HttpFrameSerializeResultCode::NotFound as u64,
     };
 
     let mut message = capnp::message::Builder::new_default();
     let serialized_frame = message.init_root::<abi_http_capnp::http_body_frame::Builder>();
     let mut serialized_frame = serialized_frame.init_result();
 
-    match http_frame {
+    match &*http_frame {
         Some(Err(HttpStreamError::FetchResponseStreamError(_))) // failed to read response stream from http call to external host
         | Some(Err(HttpStreamError::RequestBodyStreamError)) // failed to read http stream that request body for http trigger of this function
-        | Some(Err(HttpStreamError::FunctionRequestBodyStreamError))
-        | Some(Err(HttpStreamError::ResponseBodyStreamError)) => serialized_frame.set_response_stream_read_error(()), // failed to read response stream because failed to read it from function that generated it
+        | Some(Err(HttpStreamError::FunctionRequestBodyStreamError)) => serialized_frame.set_response_stream_read_error(()), // failed to read response stream because failed to read it from function that generated it
         Some(Ok(bytes)) => serialized_frame.set_bytes(bytes.as_ref()),
         None => serialized_frame.set_stream_end(()),
     }
+    drop(http_frame);
 
     let bytes = capnp::serialize::write_message_to_words(&message);
     let bytes_length = bytes.len();
-    let bytes_resource_id = caller.data_mut().resource_set.bytes.insert(bytes);
-
-    let memory = match function_memory::FunctionMemory::from_caller(&mut caller) {
-        Ok(v) => v,
-        Err(_) => {
-            *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
-            return HttpFrameSerializeResultCode::FailedToAccessMemory as u64;
-        },
+    let bytes_key = match caller.data().memory_budget.try_wrap(bytes) {
+        Ok(v) => caller.data_mut().resource_set.bytes.insert(v),
+        Err(MemoryLimitExceeded) => return HttpFrameSerializeResultCode::MemoryLimitExceeded as u64,
     };
-    let mut context = caller.as_context_mut();
-    let mut view = memory.view_mut(&mut context);
-    let result = (match view.write_struct(
-        result_addr,
-        HttpFrameSerializeResult {
-            bytes_resource_id: bytes_resource_id.into(),
-            bytes_length: bytes_length as u64,
-        }
-    ) {
+
+    let output = HttpFrameSerializeResult {
+        bytes_resource_id: (&bytes_key).into(),
+        bytes_length: bytes_length as u64,
+    };
+    (match write_result(&mut caller, result_addr, output) {
         Ok(()) => HttpFrameSerializeResultCode::Ok,
-        Err(FunctionMemoryAccessError::OutOfBounds) => HttpFrameSerializeResultCode::ResultAddrOutOfMemoryBounds,
-    }) as u64;
-
-    *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
-
-    result
+        Err(err) => {
+            caller.data_mut().resource_set.bytes.remove(bytes_key);
+            match err {
+                WriteResultError::FailedToAccessMemory => HttpFrameSerializeResultCode::FailedToAccessMemory,
+                WriteResultError::OutOfBounds => HttpFrameSerializeResultCode::ResultAddrOutOfMemoryBounds,
+            }
+        }
+    }) as u64
 }
 
-pub(super) fn fx_sleep_handler(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, sleep_millis: u64) -> u64 {
-    caller.data_mut().resource_set.unit_futures.insert(async move {
+pub(super) fn fx_sleep_handler(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, sleep_millis: u64, result_addr: u64) -> u64 {
+    let key = match caller.data().memory_budget.try_wrap(async move {
         tokio::time::sleep(Duration::from_millis(sleep_millis)).await;
-    }.boxed()).into()
+    }.boxed()) {
+        Ok(v) => caller.data_mut().resource_set.unit_futures.insert(v),
+        Err(MemoryLimitExceeded) => return SleepResultCode::MemoryLimitExceeded as u64,
+    };
+
+    (match write_result(&mut caller, result_addr, SleepResult { future_resource_id: (&key).into() }) {
+        Ok(()) => SleepResultCode::Ok,
+        Err(err) => {
+            caller.data_mut().resource_set.unit_futures.remove(key);
+            match err {
+                WriteResultError::FailedToAccessMemory => SleepResultCode::FailedToAccessMemory,
+                WriteResultError::OutOfBounds => SleepResultCode::ResultAddrOutOfMemoryBounds,
+            }
+        }
+    }) as u64
 }
 
 pub(super) fn fx_random_handler(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, ptr: u64, len: u64) -> u64 {
@@ -666,18 +714,18 @@ pub(super) fn fx_fetch_handler(
     mut caller: wasmtime::Caller<'_, FunctionInstanceState>,
     req_ptr: u64,
     req_len: u64,
+    result_addr: u64,
 ) -> u64 {
     debug!("fx_fetch_handler - enter");
-    let prev_progress = caller.data_mut().progress_tracker.replace(FunctionProgressTracker::Fetch);
 
-    let memory = function_memory::FunctionMemory::from_caller(&mut caller).map_err(|_| FetchResultError::FailedToReadRequest);
+    let memory = match function_memory::FunctionMemory::from_caller(&mut caller) {
+        Ok(v) => v,
+        Err(_) => return FetchResultCode::FailedToAccessMemory as u64,
+    };
     let context = caller.as_context();
-    let view = memory.as_ref()
-        .map_err(|err| (*err).clone())
-        .map(|memory| memory.view(&context));
+    let view = memory.view(&context);
 
-    let request = view.as_ref().map_err(|err| (*err).clone())
-        .and_then(|view| view.slice(req_ptr, req_len).map_err(|_| FetchResultError::FailedToReadRequest));
+    let request = view.slice(req_ptr, req_len).map_err(|_| FetchResultError::FailedToReadRequest);
 
     let request_reader = request
         .and_then(|mut request| capnp::serialize::read_message_from_flat_slice(&mut request, capnp::message::ReaderOptions::default())
@@ -775,7 +823,13 @@ pub(super) fn fx_fetch_handler(
         Err(err) => Err(err),
         Ok(body) => match body {
             abi_http_capnp::http_body::body::Which::Empty(_) => Ok(HttpBody::for_stream(futures::stream::empty().boxed())),
-            abi_http_capnp::http_body::body::Which::Bytes(v) => v.map_err(|_| FetchResultError::BadRequest).map(|v| HttpBody::for_bytes(v.to_vec().into())),
+            abi_http_capnp::http_body::body::Which::Bytes(v) => match v {
+                Ok(v) => match caller.data().memory_budget.try_wrap(v.to_vec()) {
+                    Ok(v) => Ok(HttpBody::for_bytes(Bytes::from_owner(v))),
+                    Err(MemoryLimitExceeded) => return FetchResultCode::MemoryLimitExceeded as u64,
+                },
+                Err(_) => Err(FetchResultError::BadRequest),
+            },
             abi_http_capnp::http_body::body::Which::HostResource(v) =>
                 caller.data_mut().resource_set.http_bodies.remove(v.into())
                     .ok_or(FetchResultError::BodyHostResourceIdNotFound)
@@ -903,6 +957,7 @@ pub(super) fn fx_fetch_handler(
         warn!("failed to send fetch started event to management thread.");
     }
 
+    let budget = caller.data().memory_budget.clone();
     let result = {
         let management = management.clone();
         let function_id = function_id.clone();
@@ -910,11 +965,18 @@ pub(super) fn fx_fetch_handler(
 
         async move {
             match result.await {
-                Ok(response) => Ok(response.map(|body| {
-                    let stream = body.into_data_stream().map_err(|_| HttpStreamError::ResponseBodyStreamError).boxed();
-
-                    HttpBody::for_stream(FetchBodyStream::new(stream, management, function_id, fetch_request_id).boxed())
-                })),
+                Ok(response) => {
+                    match budget.try_wrap(response) {
+                        Ok(mut budgeted_response) => {
+                            budgeted_response.body_mut().set_fetch_tracker(FetchTracker::new(management, function_id, fetch_request_id));
+                            Ok(budgeted_response)
+                        }
+                        Err(MemoryLimitExceeded) => {
+                            fetch_finished(&management, &function_id, &fetch_request_id);
+                            Err(FetchResultError::MemoryLimitExceeded)
+                        }
+                    }
+                }
                 Err(err) => {
                     fetch_finished(&management, &function_id, &fetch_request_id);
                     Err(err)
@@ -923,7 +985,7 @@ pub(super) fn fx_fetch_handler(
         }.boxed_local()
     };
 
-    let result = caller.data_mut().resource_set.fetch_result_futures.insert(FetchResultFuture {
+    let future_key = match caller.data().memory_budget.try_wrap(FetchResultFuture {
         future: SendWrapper::new(result),
         uri: request_uri_for_log,
         started_at: Instant::now(),
@@ -932,12 +994,27 @@ pub(super) fn fx_fetch_handler(
         function_id,
         fetch_request_id,
         completed: false,
-    });
+    }) {
+        Ok(v) => caller.data_mut().resource_set.fetch_result_futures.insert(v),
+        Err(MemoryLimitExceeded) => return FetchResultCode::MemoryLimitExceeded as u64,
+    };
 
-    *caller.data_mut().progress_tracker.borrow_mut() = prev_progress;
+    let write_res = {
+        let mut context = caller.as_context_mut();
+        let mut view = memory.view_mut(&mut context);
+        view.write_struct(result_addr, FetchResult { future_resource_id: (&future_key).into() })
+    };
+    let result = (match write_res {
+        Ok(()) => FetchResultCode::Ok,
+        Err(FunctionMemoryAccessError::OutOfBounds) => {
+            caller.data_mut().resource_set.fetch_result_futures.remove(future_key);
+            FetchResultCode::ResultAddrOutOfMemoryBounds
+        }
+    }) as u64;
+
     debug!("fx_fetch_handler - exit");
 
-    result.into()
+    result
 }
 
 
@@ -1093,4 +1170,21 @@ pub(crate) fn fx_env_get_handler(mut caller: wasmtime::Caller<'_, FunctionInstan
 pub(super) fn fx_tasks_background_spawn_handler(mut caller: wasmtime::Caller<'_, FunctionInstanceState>, function_resource_id: u64) {
     let resource = FunctionResourceId::new(function_resource_id);
     caller.data_mut().tasks_background.push(resource);
+}
+
+enum WriteResultError {
+    FailedToAccessMemory,
+    OutOfBounds,
+}
+
+fn write_result<T: zerocopy::IntoBytes + zerocopy::Immutable>(
+    caller: &mut wasmtime::Caller<'_, FunctionInstanceState>,
+    addr: u64,
+    value: T,
+) -> Result<(), WriteResultError> {
+    let memory = function_memory::FunctionMemory::from_caller(caller)
+        .map_err(|_| WriteResultError::FailedToAccessMemory)?;
+    let mut context = caller.as_context_mut();
+    let mut view = memory.view_mut(&mut context);
+    view.write_struct(addr, value).map_err(|_| WriteResultError::OutOfBounds)
 }
