@@ -2232,6 +2232,7 @@ async fn redeploy_cleans_up_old_deployment() {
         FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
             .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
             .with_trigger_http(None)
+            .with_network(NetworkConfig::new().with_allow(vec!["127.0.0.1/32".to_owned()]))
     ).await.unwrap();
 
     let response = reqwest::Client::new()
