@@ -34,10 +34,35 @@ impl ServerConfig {
     }
 }
 
-#[derive(Deserialize, Clone, Default)]
+const DEFAULT_MAX_CONNECTIONS: usize = 512;
+const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 256;
+
+fn default_max_connections() -> Option<usize> {
+    Some(DEFAULT_MAX_CONNECTIONS)
+}
+
+fn default_max_connections_per_ip() -> Option<usize> {
+    Some(DEFAULT_MAX_CONNECTIONS_PER_IP)
+}
+
+#[derive(Deserialize, Clone)]
 pub struct HttpServerConfig {
     #[serde(default)]
     pub port: ServerPort,
+    #[serde(default = "default_max_connections")]
+    pub max_connections: Option<usize>,
+    #[serde(default = "default_max_connections_per_ip")]
+    pub max_connections_per_ip: Option<usize>,
+}
+
+impl Default for HttpServerConfig {
+    fn default() -> Self {
+        Self {
+            port: ServerPort::default(),
+            max_connections: default_max_connections(),
+            max_connections_per_ip: default_max_connections_per_ip(),
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]

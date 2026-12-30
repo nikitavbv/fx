@@ -258,6 +258,8 @@ mod start {
                     worker_id,
                     core_id,
                     port: self.config.server.port.value,
+                    max_connections: self.config.server.max_connections,
+                    max_connections_per_ip: self.config.server.max_connections_per_ip,
                     messages_rx,
                     messages_shared_rx: any_worker_rx.clone(),
                     sql_controller: sql_controller.clone(),

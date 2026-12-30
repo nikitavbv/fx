@@ -27,6 +27,8 @@ pub(crate) struct WorkerConfig {
     pub(crate) worker_id: usize,
     pub(crate) core_id: Option<usize>,
     pub(crate) port: u16,
+    pub(crate) max_connections: Option<usize>,
+    pub(crate) max_connections_per_ip: Option<usize>,
     pub(crate) messages_rx: flume::Receiver<WorkerMessage>,
     pub(crate) messages_shared_rx: flume::Receiver<WorkerMessage>,
     pub(crate) sql_controller: SqlController,
@@ -114,6 +116,10 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
 
         let mut metrics_flush_interval = tokio::time::interval(Duration::from_secs(2));
         let mut accept_error_backoff = accept_backoff::AcceptErrorBackoff::new();
+        let connection_limits = connection_limits::ConnectionLimits::new(
+            worker.max_connections,
+            worker.max_connections_per_ip,
+        );
 
         let (local_message_queue_tx, mut local_message_queue_rx) = async_unsync::unbounded::channel::<WorkerLocalMessage>().into_split();
         let local_controller = LocalWorkerController::new(local_message_queue_tx);
@@ -148,17 +154,17 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
 
                 connection = listener.accept() => {
                     match connection {
-                        Ok((tcp, _)) => {
+                        Ok((tcp, peer_addr)) => {
                             accept_error_backoff.reset();
-                            worker_handle_http_connection(
-                                &graceful,
-                                &worker,
-                                world.function_deployments.clone(),
-                                world.functions.clone(),
-                                world.http_hosts.clone(),
-                                world.http_default.clone(),
-                                tcp,
-                            ).await;
+                            if let Some(connection_guard) = connection_limits.try_acquire(peer_addr.ip()) {
+                                worker_handle_http_connection(
+                                    &graceful,
+                                    &worker,
+                                    &world,
+                                    tcp,
+                                    connection_guard,
+                                ).await;
+                            }
                         },
                         Err(err) => {
                             let delay = accept_error_backoff.register_error(&err);
@@ -181,7 +187,7 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
                 },
 
                 _ = metrics_flush_interval.tick() => {
-                    if let Err(worker_handle_metrics_flush::MetricsFlushError::ManagementChannelClosed) = worker_handle_metrics_flush(&worker, world.function_deployments.clone()) {
+                    if let Err(worker_handle_metrics_flush::MetricsFlushError::ManagementChannelClosed) = worker_handle_metrics_flush(&worker, world.function_deployments.clone(), &connection_limits) {
                         info!("stopping worker thread because management thread handle was dropped.");
                         break;
                     }
@@ -439,26 +445,25 @@ fn worker_handle_local_message(
 async fn worker_handle_http_connection(
     graceful: &hyper_util::server::graceful::GracefulShutdown,
     worker: &WorkerConfig,
-    function_deployments: Rc<RefCell<HashMap<FunctionDeploymentId, Rc<FunctionDeployment>>>>,
-    functions: Rc<RefCell<HashMap<FunctionId, FunctionDeploymentId>>>,
-    http_hosts: Rc<RefCell<HashMap<String, FunctionId>>>,
-    http_default: Rc<RefCell<Option<FunctionId>>>,
+    world: &WorkerWorld,
     tcp: tokio::net::TcpStream,
+    connection_guard: connection_limits::ConnectionGuard,
 ) {
     let io = TokioIo::new(tcp);
     let conn = http1::Builder::new()
         .timer(TokioTimer::new())
         .serve_connection(io, HttpHandler::new(
             worker.management_tx.clone(),
-            http_hosts.clone(),
-            http_default.clone(),
-            functions.clone(),
-            function_deployments.clone(),
+            world.http_hosts.clone(),
+            world.http_default.clone(),
+            world.functions.clone(),
+            world.function_deployments.clone(),
             worker.ready.clone(),
         ));
     let request_future = graceful.watch(conn);
 
     tokio::task::spawn_local(async move {
+        let _connection_guard = connection_guard;
         if let Err(err) = request_future.await {
             if err.is_timeout() {
                 // ignore timeouts, because those can be caused by client
@@ -469,6 +474,131 @@ async fn worker_handle_http_connection(
             }
         }
     });
+}
+
+mod connection_limits {
+    use {
+        std::{
+            cell::RefCell,
+            collections::HashMap,
+            net::IpAddr,
+            rc::Rc,
+            time::{Duration, Instant},
+        },
+        tracing::warn,
+        crate::tasks::management::ConnectionMetrics,
+    };
+
+    const LOG_INTERVAL: Duration = Duration::from_secs(10);
+
+    pub(super) struct ConnectionLimits {
+        max_connections: Option<usize>,
+        max_connections_per_ip: Option<usize>,
+        state: Rc<RefCell<ConnectionLimitsState>>,
+    }
+
+    #[derive(Default)]
+    struct ConnectionLimitsState {
+        active: usize,
+        per_ip: HashMap<IpAddr, usize>,
+        rejected_max_connections: u64,
+        rejected_max_connections_per_ip: u64,
+        last_logged_at: Option<Instant>,
+        suppressed_logs: u64,
+    }
+
+    pub(super) struct ConnectionGuard {
+        ip: Option<IpAddr>,
+        state: Rc<RefCell<ConnectionLimitsState>>,
+    }
+
+    impl ConnectionLimits {
+        pub(super) fn new(max_connections: Option<usize>, max_connections_per_ip: Option<usize>) -> Self {
+            Self {
+                max_connections,
+                max_connections_per_ip,
+                state: Rc::new(RefCell::new(ConnectionLimitsState::default())),
+            }
+        }
+
+        pub(super) fn try_acquire(&self, ip: IpAddr) -> Option<ConnectionGuard> {
+            let mut state = self.state.borrow_mut();
+
+            if let Some(max) = self.max_connections
+                && state.active >= max
+            {
+                state.rejected_max_connections += 1;
+                Self::log_rejection(&mut state, "max_connections", ip);
+                return None;
+            }
+
+            let tracked_ip = if let Some(max_per_ip) = self.max_connections_per_ip {
+                let ip = ip.to_canonical();
+                if state.per_ip.get(&ip).copied().unwrap_or(0) >= max_per_ip {
+                    state.rejected_max_connections_per_ip += 1;
+                    Self::log_rejection(&mut state, "max_connections_per_ip", ip);
+                    return None;
+                }
+                *state.per_ip.entry(ip).or_insert(0) += 1;
+                Some(ip)
+            } else {
+                None
+            };
+
+            state.active += 1;
+
+            Some(ConnectionGuard {
+                ip: tracked_ip,
+                state: self.state.clone(),
+            })
+        }
+
+        pub(super) fn flush_metrics(&self) -> ConnectionMetrics {
+            let mut state = self.state.borrow_mut();
+            ConnectionMetrics {
+                active: state.active,
+                rejected_max_connections: std::mem::take(&mut state.rejected_max_connections),
+                rejected_max_connections_per_ip: std::mem::take(&mut state.rejected_max_connections_per_ip),
+            }
+        }
+
+        fn log_rejection(state: &mut ConnectionLimitsState, reason: &'static str, peer_ip: IpAddr) {
+            let now = Instant::now();
+            let should_log = match state.last_logged_at {
+                Some(last_logged_at) => now.duration_since(last_logged_at) >= LOG_INTERVAL,
+                None => true,
+            };
+
+            if should_log {
+                let suppressed = std::mem::take(&mut state.suppressed_logs);
+                state.last_logged_at = Some(now);
+                warn!(
+                    reason,
+                    %peer_ip,
+                    active_connections = state.active,
+                    suppressed,
+                    "rejecting http connection: connection limit reached"
+                );
+            } else {
+                state.suppressed_logs += 1;
+            }
+        }
+    }
+
+    impl Drop for ConnectionGuard {
+        fn drop(&mut self) {
+            let mut state = self.state.borrow_mut();
+            state.active = state.active.saturating_sub(1);
+            if let Some(ip) = self.ip
+                && let Some(count) = state.per_ip.get_mut(&ip)
+            {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    state.per_ip.remove(&ip);
+                }
+            }
+        }
+    }
 }
 
 mod accept_backoff {
@@ -559,6 +689,7 @@ mod worker_handle_metrics_flush {
     pub(super) fn worker_handle_metrics_flush(
         worker: &WorkerConfig,
         function_deployments: Rc<RefCell<HashMap<FunctionDeploymentId, Rc<FunctionDeployment>>>>,
+        connection_limits: &connection_limits::ConnectionLimits,
     ) -> Result<(), MetricsFlushError> {
         // copying references to instances to avoid holding references to instances across store lock await point
         let instances = function_deployments
@@ -604,6 +735,7 @@ mod worker_handle_metrics_flush {
             worker_id: worker.worker_id,
             function_metrics,
             resource_counts,
+            connections: connection_limits.flush_metrics(),
         })).map_err(|_| MetricsFlushError::ManagementChannelClosed)?;
 
         Ok(())

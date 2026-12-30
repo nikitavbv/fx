@@ -1132,6 +1132,7 @@ async fn preemption() {
         config_path: Some("/tmp/fx".into()),
         server: HttpServerConfig {
             port: ServerPort { value: test_port },
+            ..Default::default()
         },
         workers: Some(1),
         functions_dir: "/tmp/fx/functions".to_owned(),
@@ -1478,6 +1479,7 @@ async fn requests_wait_for_the_first_definitions_scan_instead_of_failing() {
         config_path: Some("/tmp/fx/startup-race/fx.yaml".into()),
         server: HttpServerConfig {
             port: ServerPort { value: 8082 },
+            ..Default::default()
         },
         workers: Some(1),
         functions_dir: "functions".to_owned(),
@@ -1517,6 +1519,7 @@ async fn updating_only_wasm_file_reloads_function() {
         config_path: Some(base_dir.join("fx.yaml")),
         server: HttpServerConfig {
             port: ServerPort { value: 8090 },
+            ..Default::default()
         },
         workers: Some(1),
         functions_dir: "functions".to_owned(),
@@ -1575,6 +1578,7 @@ async fn deleting_definition_removes_function() {
         config_path: Some(base_dir.join("fx.yaml")),
         server: HttpServerConfig {
             port: ServerPort { value: 8091 },
+            ..Default::default()
         },
         workers: Some(1),
         functions_dir: "functions".to_owned(),
@@ -1631,6 +1635,7 @@ async fn invalid_cron_schedule_does_not_crash_monitor() {
         config_path: Some(base_dir.join("fx.yaml")),
         server: HttpServerConfig {
             port: ServerPort { value: 8092 },
+            ..Default::default()
         },
         workers: Some(1),
         functions_dir: "functions".to_owned(),
@@ -1753,7 +1758,7 @@ async fn client_disconnect_before_response_cancels_the_outgoing_fetch() {
 async fn concurrent_requests_on_one_instance_are_not_serialized() {
     let server = FxServer::new(ServerConfig {
         config_path: Some("/tmp/fx".into()),
-        server: HttpServerConfig { port: ServerPort { value: 8085 } },
+        server: HttpServerConfig { port: ServerPort { value: 8085 }, ..Default::default() },
         workers: Some(1),
         functions_dir: "/tmp/fx/functions".to_owned(),
         cron_data_path: None,
@@ -1790,7 +1795,7 @@ async fn concurrent_requests_on_one_instance_are_not_serialized() {
 async fn completed_background_tasks_do_not_leak_memory() {
     let server = FxServer::new(ServerConfig {
         config_path: Some("/tmp/fx".into()),
-        server: HttpServerConfig { port: ServerPort { value: 8086 } },
+        server: HttpServerConfig { port: ServerPort { value: 8086 }, ..Default::default() },
         workers: Some(1),
         functions_dir: "/tmp/fx/functions".to_owned(),
         cron_data_path: None,
@@ -1838,7 +1843,7 @@ async fn http_responses_do_not_leak_memory() {
 async fn busy_function_body_drop_does_not_block_worker_for_other_functions() {
     let server = FxServer::new(ServerConfig {
         config_path: Some("/tmp/fx".into()),
-        server: HttpServerConfig { port: ServerPort { value: 8087 } },
+        server: HttpServerConfig { port: ServerPort { value: 8087 }, ..Default::default() },
         workers: Some(1),
         functions_dir: "/tmp/fx/functions".to_owned(),
         cron_data_path: None,
@@ -1910,7 +1915,7 @@ async fn busy_function_body_drop_does_not_block_worker_for_other_functions() {
 async fn client_disconnect_mid_execution_does_not_corrupt_instance() {
     let server = FxServer::new(ServerConfig {
         config_path: Some("/tmp/fx".into()),
-        server: HttpServerConfig { port: ServerPort { value: 8088 } },
+        server: HttpServerConfig { port: ServerPort { value: 8088 }, ..Default::default() },
         workers: Some(1),
         functions_dir: "/tmp/fx/functions".to_owned(),
         cron_data_path: None,
@@ -2007,7 +2012,7 @@ async fn broken_syscalls_out_of_bounds_poll_result_does_not_panic_runtime() {
 async fn invalid_metric_id_does_not_panic_worker() {
     let server = FxServer::new(ServerConfig {
         config_path: Some("/tmp/fx".into()),
-        server: HttpServerConfig { port: ServerPort { value: 8089 } },
+        server: HttpServerConfig { port: ServerPort { value: 8089 }, ..Default::default() },
         workers: Some(1),
         functions_dir: "/tmp/fx/functions".to_owned(),
         cron_data_path: None,
@@ -2066,6 +2071,7 @@ async fn graceful_shutdown_stops_server_and_releases_ports() {
         config_path: Some(base_dir.join("fx.yaml")),
         server: HttpServerConfig {
             port: ServerPort { value: 8093 },
+            ..Default::default()
         },
         workers: Some(2),
         functions_dir: "functions".to_owned(),
@@ -2123,6 +2129,7 @@ async fn graceful_shutdown_waits_for_in_flight_requests() {
         config_path: Some("/tmp/fx".into()),
         server: HttpServerConfig {
             port: ServerPort { value: 8094 },
+            ..Default::default()
         },
         workers: Some(1),
         functions_dir: "/tmp/fx/functions".to_owned(),
@@ -2216,6 +2223,7 @@ async fn redeploy_cleans_up_old_deployment() {
         config_path: Some("/tmp/fx".into()),
         server: HttpServerConfig {
             port: ServerPort { value: 8095 },
+            ..Default::default()
         },
         workers: Some(1),
         functions_dir: "/tmp/fx/functions".to_owned(),
@@ -2291,6 +2299,7 @@ async fn redeploying_function_replaces_cron_schedule() {
         config_path: Some(base_dir.join("fx.yaml")),
         server: HttpServerConfig {
             port: ServerPort { value: 8096 },
+            ..Default::default()
         },
         workers: Some(1),
         functions_dir: "functions".to_owned(),
@@ -2385,6 +2394,7 @@ async fn deleting_definition_stops_cron_tasks() {
         config_path: Some(base_dir.join("fx.yaml")),
         server: HttpServerConfig {
             port: ServerPort { value: 8097 },
+            ..Default::default()
         },
         workers: Some(1),
         functions_dir: "functions".to_owned(),
@@ -2460,6 +2470,7 @@ async fn redeploying_function_closes_old_sql_connections() {
         config_path: Some(base_dir.join("fx.yaml")),
         server: HttpServerConfig {
             port: ServerPort { value: 8098 },
+            ..Default::default()
         },
         workers: Some(2),
         functions_dir: "functions".to_owned(),
@@ -2544,6 +2555,7 @@ async fn deleting_definition_closes_sql_connections() {
         config_path: Some(base_dir.join("fx.yaml")),
         server: HttpServerConfig {
             port: ServerPort { value: 8099 },
+            ..Default::default()
         },
         workers: Some(2),
         functions_dir: "functions".to_owned(),
@@ -2654,6 +2666,111 @@ async fn uninspected_request_does_not_leak_host_resources() {
     assert_eq!(0, fetch_request_headers, "expected host fetch_request_headers to be cleaned up when handler ignores HttpRequest");
 }
 
+#[tokio::test]
+async fn http_connection_limits_reject_excess_connections() {
+    let server = FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx".into()),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8100 },
+            ..Default::default()
+        },
+        workers: Some(1),
+        functions_dir: "/tmp/fx/functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9020 }),
+    }).start().unwrap();
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+            .with_trigger_http(None)
+    ).await.unwrap();
+
+    let mut idle_connections = Vec::with_capacity(256);
+    for _ in 0..256 {
+        idle_connections.push(tokio::net::TcpStream::connect("127.0.0.1:8100").await.unwrap());
+    }
+    sleep(Duration::from_millis(100)).await;
+
+    let mut extra = tokio::net::TcpStream::connect("127.0.0.1:8100").await.unwrap();
+    let _ = extra.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await;
+    let mut response = Vec::new();
+    let read_result = tokio::time::timeout(Duration::from_secs(2), extra.read_to_end(&mut response)).await;
+    assert!(
+        matches!(read_result, Ok(Ok(0)) | Ok(Err(_))),
+        "expected excess connection beyond default per-ip limit to be closed, got {read_result:?}: {:?}",
+        String::from_utf8_lossy(&response),
+    );
+
+    drop(idle_connections);
+    sleep(Duration::from_millis(100)).await;
+
+    let response = reqwest::Client::new()
+        .get("http://127.0.0.1:8100/")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, response.status().as_u16());
+}
+
+#[tokio::test]
+async fn http_max_connections_enforced() {
+    let server = FxServer::new(ServerConfig {
+        config_path: Some("/tmp/fx".into()),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8101 },
+            max_connections: Some(3),
+            max_connections_per_ip: None,
+        },
+        workers: Some(1),
+        functions_dir: "/tmp/fx/functions".to_owned(),
+        cron_data_path: None,
+        sql: None,
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9021 }),
+    }).start().unwrap();
+
+    server.deploy_function(
+        FunctionId::new("test-app"),
+        FunctionConfig::new("/tmp/fx/functions/test-app.fx.yaml".into())
+            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+            .with_trigger_http(None)
+    ).await.unwrap();
+
+    let mut idle_connections = Vec::new();
+    for _ in 0..3 {
+        idle_connections.push(tokio::net::TcpStream::connect("127.0.0.1:8101").await.unwrap());
+    }
+    sleep(Duration::from_millis(50)).await;
+
+    let mut extra = tokio::net::TcpStream::connect("127.0.0.1:8101").await.unwrap();
+    let _ = extra.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await;
+    let mut response = Vec::new();
+    let read_result = tokio::time::timeout(Duration::from_secs(2), extra.read_to_end(&mut response)).await;
+    assert!(
+        matches!(read_result, Ok(Ok(0)) | Ok(Err(_))),
+        "expected excess connection beyond max_connections to be closed, got {read_result:?}: {:?}",
+        String::from_utf8_lossy(&response),
+    );
+
+    idle_connections.pop();
+    sleep(Duration::from_millis(50)).await;
+
+    let response = reqwest::Client::new()
+        .get("http://127.0.0.1:8101/")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(200, response.status().as_u16());
+}
+
 fn parse_resource_metric(metrics: &str, function_id: &str, resource_type: &str) -> Option<u64> {
     let function_label = format!("function_id=\"{function_id}\"");
     let resource_label = format!("resource_type=\"{resource_type}\"");
@@ -2691,6 +2808,7 @@ async fn init_fx_server() -> TestClient {
                         config_path: Some("/tmp/fx".into()),
                         server: HttpServerConfig {
                             port: ServerPort { value: test_port },
+                            ..Default::default()
                         },
                         workers: None,
                         functions_dir: "/tmp/fx/functions".to_owned(),

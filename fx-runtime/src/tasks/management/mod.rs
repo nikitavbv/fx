@@ -81,6 +81,14 @@ pub(crate) struct MetricsFlushMessage {
     pub(crate) worker_id: usize,
     pub(crate) function_metrics: HashMap<FunctionId, FunctionMetricsDelta>,
     pub(crate) resource_counts: HashMap<FunctionId, ResourceCounts>,
+    pub(crate) connections: ConnectionMetrics,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ConnectionMetrics {
+    pub(crate) active: usize,
+    pub(crate) rejected_max_connections: u64,
+    pub(crate) rejected_max_connections_per_ip: u64,
 }
 
 #[derive(Serialize)]
@@ -293,6 +301,24 @@ fn handle_worker_metrics_message(metrics: &MetricsRegistry, msg: MetricsFlushMes
             )?;
         }
     }
+
+    metrics.gauge_update(
+        MetricKey::new("http_connections_active")
+            .with_label("worker_id", worker_id.as_str()),
+        msg.connections.active as i64,
+    )?;
+    metrics.counter_increment(
+        MetricKey::new("http_connections_rejected")
+            .with_label("reason", "max_connections")
+            .with_label("worker_id", worker_id.as_str()),
+        msg.connections.rejected_max_connections,
+    );
+    metrics.counter_increment(
+        MetricKey::new("http_connections_rejected")
+            .with_label("reason", "max_connections_per_ip")
+            .with_label("worker_id", worker_id.as_str()),
+        msg.connections.rejected_max_connections_per_ip,
+    );
 
     Ok(())
 }
