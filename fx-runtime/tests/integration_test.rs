@@ -1123,6 +1123,25 @@ async fn test_limits_host_memory() {
 }
 
 #[tokio::test]
+async fn test_limits_wasm_table_memory() {
+    let client = init_fx_server().await;
+
+    for host in ["table-single.fx.local", "table-multi.fx.local", "table-shared.fx.local"] {
+        let response = client.get("/").header("Host", host).send().await.unwrap();
+        assert_eq!(502, response.status().as_u16());
+        assert_eq!(
+            "function returned incorrect response.\n",
+            response.text().await.unwrap(),
+            "{host} unexpectedly allowed table/memory growth past limit"
+        );
+    }
+
+    let response = client.get("/").header("Host", "table-too-many.fx.local").send().await.unwrap();
+    assert_eq!(200, response.status().as_u16());
+    assert_eq!("hello fx!", response.text().await.unwrap());
+}
+
+#[tokio::test]
 async fn preemption() {
     let test_port = 8081;
     let introspection_port = 9000;
@@ -2771,6 +2790,97 @@ async fn http_max_connections_enforced() {
     assert_eq!(200, response.status().as_u16());
 }
 
+fn build_table_limit_test_wasm(
+    table_types: &[wasm_encoder::TableType],
+    handler_instructions: &[wasm_encoder::Instruction<'_>],
+) -> Vec<u8> {
+    use wasm_encoder::{
+        CodeSection,
+        ExportKind,
+        ExportSection,
+        Function,
+        FunctionSection,
+        Instruction,
+        MemorySection,
+        MemoryType,
+        Module,
+        TableSection,
+        TypeSection,
+        ValType,
+    };
+
+    let mut module = Module::new();
+
+    let mut types = TypeSection::new();
+    types.ty().function([ValType::I64], [ValType::I64]);
+    types.ty().function([ValType::I64], []);
+    module.section(&types);
+
+    let mut functions = FunctionSection::new();
+    functions.function(0);
+    functions.function(0);
+    functions.function(1);
+    functions.function(0);
+    functions.function(1);
+    functions.function(1);
+    functions.function(0);
+    module.section(&functions);
+
+    let mut tables = TableSection::new();
+    for table_type in table_types {
+        tables.table(*table_type);
+    }
+    module.section(&tables);
+
+    let mut memories = MemorySection::new();
+    memories.memory(MemoryType {
+        minimum: 1,
+        maximum: None,
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    module.section(&memories);
+
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("__fx_handler", ExportKind::Func, 0);
+    exports.export("_fx_function_response_poll", ExportKind::Func, 1);
+    exports.export("_fx_function_response_drop", ExportKind::Func, 2);
+    exports.export("_fx_http_body_frame_poll", ExportKind::Func, 3);
+    exports.export("_fx_http_body_drop", ExportKind::Func, 4);
+    exports.export("_fx_bytes_drop", ExportKind::Func, 5);
+    exports.export("_fx_background_task_poll", ExportKind::Func, 6);
+    module.section(&exports);
+
+    let mut codes = CodeSection::new();
+
+    let mut handler = Function::new([]);
+    for instr in handler_instructions {
+        handler.instruction(instr);
+    }
+    handler.instruction(&Instruction::I64Const(0));
+    handler.instruction(&Instruction::End);
+    codes.function(&handler);
+
+    let mut invalid_poll = Function::new([]);
+    invalid_poll.instruction(&Instruction::I64Const(0xFFFF_FFFF));
+    invalid_poll.instruction(&Instruction::End);
+
+    let mut noop = Function::new([]);
+    noop.instruction(&Instruction::End);
+
+    codes.function(&invalid_poll);
+    codes.function(&noop);
+    codes.function(&invalid_poll);
+    codes.function(&noop);
+    codes.function(&noop);
+    codes.function(&invalid_poll);
+    module.section(&codes);
+
+    module.finish()
+}
+
 fn parse_resource_metric(metrics: &str, function_id: &str, resource_type: &str) -> Option<u64> {
     let function_label = format!("function_id=\"{function_id}\"");
     let resource_label = format!("resource_type=\"{resource_type}\"");
@@ -3006,6 +3116,128 @@ async fn init_fx_server() -> TestClient {
                             )
                             .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
                     ).await.unwrap();
+
+                    {
+                        use wasm_encoder::{BlockType, HeapType, Instruction, RefType, TableType};
+
+                        let limit = LimitsConfig::new().with_memory_bytes(32 * 1024 * 1024);
+                        let unbounded_table = TableType {
+                            element_type: RefType::FUNCREF,
+                            minimum: 0,
+                            maximum: None,
+                            table64: false,
+                            shared: false,
+                        };
+
+                        server.deploy_function(
+                            FunctionId::new("table-single"),
+                            FunctionConfig::new("/tmp/fx/functions/table-single.fx.yaml".into())
+                                .with_trigger_http(Some("table-single.fx.local".to_owned()))
+                                .with_limits(limit.clone())
+                                .with_code_inline(build_table_limit_test_wasm(&[unbounded_table], &[
+                                    Instruction::RefNull(HeapType::FUNC),
+                                    Instruction::I32Const(10_000_000),
+                                    Instruction::TableGrow(0),
+                                    Instruction::I32Const(-1),
+                                    Instruction::I32Ne,
+                                    Instruction::If(BlockType::Empty),
+                                    Instruction::Unreachable,
+                                    Instruction::End,
+                                ])),
+                        ).await.unwrap();
+
+                        server.deploy_function(
+                            FunctionId::new("table-multi"),
+                            FunctionConfig::new("/tmp/fx/functions/table-multi.fx.yaml".into())
+                                .with_trigger_http(Some("table-multi.fx.local".to_owned()))
+                                .with_limits(limit.clone())
+                                .with_code_inline(build_table_limit_test_wasm(&[unbounded_table; 4], &[
+                                    Instruction::RefNull(HeapType::FUNC),
+                                    Instruction::I32Const(1_500_000),
+                                    Instruction::TableGrow(0),
+                                    Instruction::I32Const(-1),
+                                    Instruction::I32Eq,
+                                    Instruction::If(BlockType::Empty),
+                                    Instruction::Unreachable,
+                                    Instruction::End,
+                                    Instruction::RefNull(HeapType::FUNC),
+                                    Instruction::I32Const(1_500_000),
+                                    Instruction::TableGrow(1),
+                                    Instruction::I32Const(-1),
+                                    Instruction::I32Eq,
+                                    Instruction::If(BlockType::Empty),
+                                    Instruction::Unreachable,
+                                    Instruction::End,
+                                    Instruction::RefNull(HeapType::FUNC),
+                                    Instruction::I32Const(1_500_000),
+                                    Instruction::TableGrow(2),
+                                    Instruction::I32Const(-1),
+                                    Instruction::I32Ne,
+                                    Instruction::If(BlockType::Empty),
+                                    Instruction::Unreachable,
+                                    Instruction::End,
+                                ])),
+                        ).await.unwrap();
+
+                        server.deploy_function(
+                            FunctionId::new("table-shared"),
+                            FunctionConfig::new("/tmp/fx/functions/table-shared.fx.yaml".into())
+                                .with_trigger_http(Some("table-shared.fx.local".to_owned()))
+                                .with_limits(limit.clone())
+                                .with_code_inline(build_table_limit_test_wasm(
+                                    &[
+                                        unbounded_table,
+                                        TableType {
+                                            element_type: RefType::FUNCREF,
+                                            minimum: 1,
+                                            maximum: None,
+                                            table64: true,
+                                            shared: false,
+                                        },
+                                    ],
+                                    &[
+                                        Instruction::RefNull(HeapType::FUNC),
+                                        Instruction::I32Const(2_500_000),
+                                        Instruction::TableGrow(0),
+                                        Instruction::I32Const(-1),
+                                        Instruction::I32Eq,
+                                        Instruction::If(BlockType::Empty),
+                                        Instruction::Unreachable,
+                                        Instruction::End,
+                                        Instruction::RefNull(HeapType::FUNC),
+                                        Instruction::I64Const(-1),
+                                        Instruction::TableGrow(1),
+                                        Instruction::I64Const(-1),
+                                        Instruction::I64Ne,
+                                        Instruction::If(BlockType::Empty),
+                                        Instruction::Unreachable,
+                                        Instruction::End,
+                                        Instruction::I32Const(256),
+                                        Instruction::MemoryGrow(0),
+                                        Instruction::I32Const(-1),
+                                        Instruction::I32Ne,
+                                        Instruction::If(BlockType::Empty),
+                                        Instruction::Unreachable,
+                                        Instruction::End,
+                                        Instruction::I32Const(16),
+                                        Instruction::MemoryGrow(0),
+                                        Instruction::I32Const(-1),
+                                        Instruction::I32Eq,
+                                        Instruction::If(BlockType::Empty),
+                                        Instruction::Unreachable,
+                                        Instruction::End,
+                                    ],
+                                )),
+                        ).await.unwrap();
+
+                        server.deploy_function(
+                            FunctionId::new("table-too-many"),
+                            FunctionConfig::new("/tmp/fx/functions/table-too-many.fx.yaml".into())
+                                .with_trigger_http(Some("table-too-many.fx.local".to_owned()))
+                                .with_limits(limit)
+                                .with_code_inline(build_table_limit_test_wasm(&[unbounded_table; 100], &[])),
+                        ).await.unwrap();
+                    }
 
                     TestServer {
                         server,

@@ -132,14 +132,16 @@ impl MemoryBudget {
         })
     }
 
-    fn try_grow_wasm(&self, current: usize, desired: usize) -> bool {
+    fn try_grow_wasm(&self, delta_bytes: usize) -> bool {
+        let current = self.inner.wasm_bytes.get();
+        let next = current.saturating_add(delta_bytes);
         if let Some(limit) = self.inner.limit_bytes
-            && desired.saturating_add(self.inner.host_bytes.get()) > limit
+            && next.saturating_add(self.inner.host_bytes.get()) > limit
         {
             return false;
         }
         self.inner.prev_wasm_bytes.set(current);
-        self.inner.wasm_bytes.set(desired);
+        self.inner.wasm_bytes.set(next);
         true
     }
 
@@ -232,7 +234,7 @@ impl InstanceMemoryLimiter {
     pub(crate) fn new(budget: MemoryBudget, limit_bytes: Option<usize>) -> Self {
         let store_limits = wasmtime::StoreLimitsBuilder::new();
         let store_limits = match limit_bytes {
-            Some(limit_bytes) => store_limits.memory_size(limit_bytes).memories(1),
+            Some(limit_bytes) => store_limits.memory_size(limit_bytes).memories(1).tables(64),
             None => store_limits,
         };
         Self {
@@ -252,7 +254,7 @@ impl wasmtime::ResourceLimiter for InstanceMemoryLimiter {
         if !self.store_limits.memory_growing(current, desired, maximum)? {
             return Ok(false);
         }
-        Ok(self.budget.try_grow_wasm(current, desired))
+        Ok(self.budget.try_grow_wasm(desired.saturating_sub(current)))
     }
 
     fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
@@ -266,7 +268,12 @@ impl wasmtime::ResourceLimiter for InstanceMemoryLimiter {
         desired: usize,
         maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        self.store_limits.table_growing(current, desired, maximum)
+        if maximum.is_some_and(|max| desired > max) || !self.store_limits.table_growing(current, desired, maximum)? {
+            return Ok(false);
+        }
+        Ok(self.budget.try_grow_wasm(
+            desired.saturating_sub(current).saturating_mul(std::mem::size_of::<usize>()),
+        ))
     }
 
     fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
