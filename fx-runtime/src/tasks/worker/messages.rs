@@ -31,6 +31,7 @@ pub(crate) enum WorkerMessage {
 
 pub(crate) struct FunctionDeployMessage {
     pub(crate) function_id: FunctionId,
+    pub(crate) tenant_id: String,
     pub(crate) deployment_id: FunctionDeploymentId,
     pub(crate) module: wasmtime::Module,
 

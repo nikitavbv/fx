@@ -1158,6 +1158,7 @@ async fn preemption() {
         cron_data_path: None,
         sql: Some(SqlConfig {
             path: "/tmp/fx/sql".parse().unwrap(),
+            ..Default::default()
         }),
         blob: Some(BlobConfig {
             path: "/tmp/fx/blob".parse().unwrap(),
@@ -2325,6 +2326,7 @@ async fn redeploying_function_replaces_cron_schedule() {
         cron_data_path: None,
         sql: Some(SqlConfig {
             path: base_dir.join("sql"),
+            ..Default::default()
         }),
         blob: None,
         management: None,
@@ -2496,6 +2498,7 @@ async fn redeploying_function_closes_old_sql_connections() {
         cron_data_path: None,
         sql: Some(SqlConfig {
             path: sql_dir.clone(),
+            ..Default::default()
         }),
         blob: None,
         management: None,
@@ -2581,6 +2584,7 @@ async fn deleting_definition_closes_sql_connections() {
         cron_data_path: None,
         sql: Some(SqlConfig {
             path: sql_dir.clone(),
+            ..Default::default()
         }),
         blob: None,
         management: None,
@@ -2881,6 +2885,168 @@ fn build_table_limit_test_wasm(
     module.finish()
 }
 
+#[tokio::test]
+async fn sql_tenant_isolation_and_query_timeout() {
+    let base_dir = std::path::Path::new("/tmp/fx/sql-tenant-isolation");
+    let sql_dir = base_dir.join("sql");
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&sql_dir).unwrap();
+
+    let server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8102 },
+            ..Default::default()
+        },
+        workers: Some(2),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: Some(SqlConfig {
+            path: sql_dir,
+            query_timeout_ms: Some(400),
+            ..Default::default()
+        }),
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9022 }),
+    }).start().unwrap();
+
+    let wasm = fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap();
+
+    for (name, tenant, host, db) in [
+        ("attacker-a", "attacker", "attacker-a.fx.local", "attacker-a-db"),
+        ("attacker-b", "attacker", "attacker-b.fx.local", "attacker-b-db"),
+        ("victim", "victim", "victim.fx.local", "victim-db"),
+    ] {
+        server.deploy_function(
+            FunctionId::new(name),
+            FunctionConfig::new(base_dir.join(format!("functions/{name}.fx.yaml")))
+                .with_tenant_id(tenant.to_owned())
+                .with_code_inline(wasm.clone())
+                .with_trigger_http(Some(host.to_owned()))
+                .with_binding_sql("app".to_owned(), db.to_owned()),
+        ).await.unwrap();
+    }
+
+    let client = reqwest::Client::new();
+    let runaway_a = tokio::spawn({
+        let client = client.clone();
+        async move {
+            client.get("http://127.0.0.1:8102/test/sql/runaway").header("Host", "attacker-a.fx.local").send().await.unwrap()
+        }
+    });
+    let runaway_b = tokio::spawn({
+        let client = client.clone();
+        async move {
+            client.get("http://127.0.0.1:8102/test/sql/runaway").header("Host", "attacker-b.fx.local").send().await.unwrap()
+        }
+    });
+    sleep(Duration::from_millis(50)).await;
+
+    for _ in 0..5 {
+        let started = Instant::now();
+        let victim_res = client.get("http://127.0.0.1:8102/test/sql/quick").header("Host", "victim.fx.local").send().await.unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(200, victim_res.status().as_u16());
+        assert_eq!("ok.\n", victim_res.text().await.unwrap());
+        assert!(elapsed < Duration::from_millis(200), "victim query was starved by attacker tenant: took {elapsed:?}");
+    }
+
+    for task in [runaway_a, runaway_b] {
+        let res = task.await.unwrap();
+        assert_eq!(200, res.status().as_u16());
+        assert_eq!("timeout.\n", res.text().await.unwrap());
+    }
+
+    for path in ["/test/sql/runaway-batch", "/test/sql/runaway-migrate"] {
+        let res = client.get(format!("http://127.0.0.1:8102{path}")).header("Host", "attacker-a.fx.local").send().await.unwrap();
+        assert_eq!(200, res.status().as_u16());
+        assert_eq!("timeout.\n", res.text().await.unwrap(), "expected timeout for {path}");
+    }
+}
+
+#[tokio::test]
+async fn sql_function_cap_and_disconnect_cancellation() {
+    let base_dir = std::path::Path::new("/tmp/fx/sql-app-cap");
+    let sql_dir = base_dir.join("sql");
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&sql_dir).unwrap();
+
+    let server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8103 },
+            ..Default::default()
+        },
+        workers: Some(4),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: Some(SqlConfig {
+            path: sql_dir,
+            query_timeout_ms: Some(10_000),
+            max_concurrent_queries_per_tenant: Some(3),
+            max_concurrent_queries_per_function: Some(2),
+        }),
+        blob: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9023 }),
+    }).start().unwrap();
+
+    let wasm = fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap();
+
+    for (name, host, db) in [
+        ("org-noisy", "org-noisy.fx.local", "org-noisy-db"),
+        ("org-healthy", "org-healthy.fx.local", "org-healthy-db"),
+    ] {
+        server.deploy_function(
+            FunctionId::new(name),
+            FunctionConfig::new(base_dir.join(format!("functions/{name}.fx.yaml")))
+                .with_tenant_id("org".to_owned())
+                .with_code_inline(wasm.clone())
+                .with_trigger_http(Some(host.to_owned()))
+                .with_binding_sql_config(SqlBindingConfig::new("app".to_owned(), db.to_owned(), false).with_busy_timeout_ms(100)),
+        ).await.unwrap();
+    }
+
+    let client = reqwest::Client::new();
+    let warmup = client.get("http://127.0.0.1:8103/test/sql/quick").header("Host", "org-noisy.fx.local").send().await.unwrap();
+    assert_eq!(200, warmup.status().as_u16());
+
+    let noisy_tasks: Vec<_> = (0..3)
+        .map(|_| {
+            tokio::spawn(async move {
+                let _ = reqwest::Client::new()
+                    .get("http://127.0.0.1:8103/test/sql/runaway")
+                    .header("Host", "org-noisy.fx.local")
+                    .send()
+                    .await;
+            })
+        })
+        .collect();
+    sleep(Duration::from_millis(50)).await;
+
+    let started = Instant::now();
+    let sibling_res = client.get("http://127.0.0.1:8103/test/sql/quick").header("Host", "org-healthy.fx.local").send().await.unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(200, sibling_res.status().as_u16());
+    assert_eq!("ok.\n", sibling_res.text().await.unwrap());
+    assert!(elapsed < Duration::from_millis(200), "sibling app in same tenant was starved: took {elapsed:?}");
+
+    for task in noisy_tasks {
+        task.abort();
+    }
+    sleep(Duration::from_millis(100)).await;
+
+    let started = Instant::now();
+    let recovered = client.get("http://127.0.0.1:8103/test/sql/quick").header("Host", "org-noisy.fx.local").send().await.unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(200, recovered.status().as_u16());
+    assert_eq!("ok.\n", recovered.text().await.unwrap());
+    assert!(elapsed < Duration::from_millis(500), "disconnected runaway queries were not cancelled promptly: took {elapsed:?}");
+}
+
 fn parse_resource_metric(metrics: &str, function_id: &str, resource_type: &str) -> Option<u64> {
     let function_label = format!("function_id=\"{function_id}\"");
     let resource_label = format!("resource_type=\"{resource_type}\"");
@@ -2925,6 +3091,7 @@ async fn init_fx_server() -> TestClient {
                         cron_data_path: None,
                         sql: Some(SqlConfig {
                             path: "/tmp/fx/sql".parse().unwrap(),
+                            ..Default::default()
                         }),
                         blob: Some(BlobConfig {
                             path: "/tmp/fx/blob".parse().unwrap(),

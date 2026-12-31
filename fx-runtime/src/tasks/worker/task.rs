@@ -238,6 +238,7 @@ async fn worker_handle_message(
         WorkerMessage::FunctionDeploy(message) => {
             let FunctionDeployMessage {
                 function_id,
+                tenant_id,
                 deployment_id,
                 module,
                 limit_memory_bytes,
@@ -263,6 +264,7 @@ async fn worker_handle_message(
                 ),
                 limit_memory_bytes,
                 function_id.clone(),
+                tenant_id,
                 module,
                 InstanceBindings::new(
                     network,

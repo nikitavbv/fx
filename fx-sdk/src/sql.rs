@@ -46,6 +46,8 @@ pub enum SqlError {
     BindingNotFound,
     #[error("database is locked")]
     DatabaseBusy,
+    #[error("query timed out")]
+    QueryTimeout,
     #[error("runtime shutdown")]
     RuntimeShutdown,
     #[error("statement error: {0:?}")]
@@ -66,6 +68,8 @@ pub enum SqlBatchError {
     BindingNotFound,
     #[error("database is locked")]
     DatabaseBusy,
+    #[error("query timed out")]
+    QueryTimeout,
     #[error("statement failed: {reason:?}")]
     StatementFailed { reason: String },
     #[error("runtime is being shut down")]

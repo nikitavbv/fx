@@ -860,33 +860,24 @@ pub(super) fn fx_fetch_handler(
                 };
 
                 async move { response_rx?.await.map_err(FetchResultError::from) }.boxed_local()
-            } else if request_host == "blob.fx.internal" {
+            } else if matches!(request_host.as_str(), "blob.fx.internal" | "kv.fx.internal" | "sql.fx.internal") {
                 let request = body.and_then(|body| outgoing_request.map(|outgoing_request| http::Request::from_parts(outgoing_request.into_parts().0, body)));
 
                 let response_future = match request {
-                    Ok(request) => handle_blob_request(caller.data(), request).map(Ok).boxed_local(),
+                    Ok(request) => match request_host.as_str() {
+                        "blob.fx.internal" => handle_blob_request(caller.data(), request),
+                        "kv.fx.internal" => handle_kv_request(caller.data(), request),
+                        _ => handle_sql_request(caller.data(), request, progress.clone()),
+                    }.map(Ok).boxed_local(),
                     Err(err) => std::future::ready(Err(err)).boxed_local(),
                 };
 
-                tokio::task::spawn_local(response_future).map(|v| v.map_err(|_| FetchResultError::InternalRuntimeAssertionError).flatten()).boxed_local()
-            } else if request_host == "kv.fx.internal" {
-                let request = body.and_then(|body| outgoing_request.map(|outgoing_request| http::Request::from_parts(outgoing_request.into_parts().0, body)));
-
-                let response_future = match request {
-                    Ok(request) => handle_kv_request(caller.data(), request).map(Ok).boxed_local(),
-                    Err(err) => std::future::ready(Err(err)).boxed_local(),
-                };
-
-                tokio::task::spawn_local(response_future).map(|v| v.map_err(|_| FetchResultError::InternalRuntimeAssertionError).flatten()).boxed_local()
-            } else if request_host == "sql.fx.internal" {
-                let request = body.and_then(|body| outgoing_request.map(|outgoing_request| http::Request::from_parts(outgoing_request.into_parts().0, body)));
-
-                let response_future = match request {
-                    Ok(request) => handle_sql_request(caller.data(), request, progress.clone()).map(Ok).boxed_local(),
-                    Err(err) => std::future::ready(Err(err)).boxed_local(),
-                };
-
-                tokio::task::spawn_local(response_future).map(|v| v.map_err(|_| FetchResultError::InternalRuntimeAssertionError).flatten()).boxed_local()
+                let handle = tokio::task::spawn_local(response_future);
+                let abort_handle = handle.abort_handle();
+                async move {
+                    let _abort_on_drop = AbortOnDrop(abort_handle);
+                    handle.await.map_err(|_| FetchResultError::InternalRuntimeAssertionError).flatten()
+                }.boxed_local()
             } else {
                 let request = body.and_then(|body| outgoing_request.map(|outgoing_request| http::Request::from_parts(outgoing_request.into_parts().0, body)));
 
@@ -1187,4 +1178,12 @@ fn write_result<T: zerocopy::IntoBytes + zerocopy::Immutable>(
     let mut context = caller.as_context_mut();
     let mut view = memory.view_mut(&mut context);
     view.write_struct(addr, value).map_err(|_| WriteResultError::OutOfBounds)
+}
+
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }

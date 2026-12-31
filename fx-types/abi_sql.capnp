@@ -24,6 +24,7 @@ struct SqlExecError {
         runtimeError @6 :Void;
         badRequest @7 :Void;
         failedToReadRequest @8 :Void;
+        queryTimeout @9 :Void;
     }
 }
 
@@ -54,6 +55,7 @@ struct SqlMigrateError {
         runtimeError @6 :Void;
         badRequest @7 :Void;
         failedToReadRequest @8 :Void;
+        queryTimeout @9 :Void;
     }
 }
 
@@ -83,6 +85,7 @@ struct SqlBatchError {
         unknownError @4 :Void;
         runtimeError @5 :Void;
         badRequest @6 :Void;
+        queryTimeout @7 :Void;
     }
 }
 

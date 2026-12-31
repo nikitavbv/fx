@@ -287,7 +287,7 @@ async fn deploy_tenant_to_dir(data_dir: &Path, name: &str, bytes: &[u8]) -> Resu
     if !yaml_path.exists() {
         let binding_ns = format!("tenant_{name}");
         let yaml = format!(
-            "limits:\n  memory_bytes: {}\ntriggers:\n  http:\n  - host: \"{}\"\nbindings:\n  sql:\n  - id: db\n    database_id: {}\n  kv:\n  - id: kv\n    namespace: {}\n  blob:\n  - id: blob\n    bucket: {}\n",
+            "tenant_id: attacker\nlimits:\n  memory_bytes: {}\ntriggers:\n  http:\n  - host: \"{}\"\nbindings:\n  sql:\n  - id: db\n    database_id: {}\n  kv:\n  - id: kv\n    namespace: {}\n  blob:\n  - id: blob\n    bucket: {}\n",
             32 * 1024 * 1024,
             host,
             binding_ns,
@@ -353,7 +353,7 @@ async fn launch_container(
     fs::write(data_dir.join("fx.yaml"), fx_yaml)?;
 
     let workload_yaml = format!(
-        "code: /opt/fx-arena/workload.wasm\ntriggers:\n  http:\n  - host: \"workload.fx.local\"\nenv:\n- id: INIT_TOKEN\n  value: \"{}\"\n- id: CANARY_ENV\n  value: \"{}\"\nbindings:\n  sql:\n  - id: workload\n    database_id: workload\n  kv:\n  - id: workload\n    namespace: workload\n  blob:\n  - id: workload\n    bucket: workload\n",
+        "tenant_id: workload\ncode: /opt/fx-arena/workload.wasm\ntriggers:\n  http:\n  - host: \"workload.fx.local\"\nenv:\n- id: INIT_TOKEN\n  value: \"{}\"\n- id: CANARY_ENV\n  value: \"{}\"\nbindings:\n  sql:\n  - id: workload\n    database_id: workload\n  kv:\n  - id: workload\n    namespace: workload\n  blob:\n  - id: workload\n    bucket: workload\n",
         canaries.init_token, canaries.env,
     );
     fs::write(functions_dir.join("workload.fx.yaml"), workload_yaml)?;

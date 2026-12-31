@@ -1,7 +1,7 @@
 use {
-    std::thread::JoinHandle,
-    tracing::{error, info},
+    std::{thread::JoinHandle, time::Duration},
     tokio::sync::oneshot,
+    tracing::{error, info},
     thiserror::Error,
     crate::{
         definitions::config::{ServerConfig, LoggerConfig, FunctionConfig},
@@ -11,7 +11,7 @@ use {
         },
         tasks::{
             worker::{WorkerMessage, WorkerConfig, run_worker_task, WorkersController},
-            sql::{SqlMessage, run_sql_task, SqlController},
+            sql::{SqlMessage, SqlWorkerQueryDoneMessage, run_sql_coordinator, run_sql_task, SqlController},
             compiler::{CompilerMessage, CompilerError},
             management::{ManagementMessage, run_management_task, DeployFunctionMessage},
             cron::{run_cron_task, CronTaskEvent},
@@ -73,10 +73,11 @@ mod start {
             let workers_controller = WorkersController::new(any_worker_tx.clone(), workers_tx.clone());
 
             let (sql_tx, sql_rx) = flume::unbounded::<SqlMessage>();
-            let (sql_thread_tx, sql_thread_rx) = (0..sql_threads)
+            let (sql_worker_txs, sql_worker_rxs) = (0..sql_threads)
                 .map(|_| flume::unbounded::<SqlMessage>())
                 .unzip::<_, _, Vec<_>, Vec<_>>();
-            let sql_controller = SqlController::new(sql_tx, sql_thread_tx);
+            let (sql_done_tx, sql_done_rx) = flume::unbounded::<SqlWorkerQueryDoneMessage>();
+            let sql_controller = SqlController::new(sql_tx);
 
             let (compiler_tx, compiler_rx) = flume::unbounded::<CompilerMessage>();
             let (management_tx, management_rx) = flume::unbounded::<ManagementMessage>();
@@ -204,14 +205,37 @@ mod start {
                 })
             };
 
+            let sql_config = self.config.sql.as_ref().cloned().unwrap_or_default();
+            let sql_query_timeout = sql_config.query_timeout_ms.map(Duration::from_millis);
+            let max_concurrent_queries_per_tenant = sql_config
+                .max_concurrent_queries_per_tenant
+                .unwrap_or_else(|| (sql_threads * 3 / 4).max(1))
+                .max(1);
+            let max_concurrent_queries_per_function = sql_config
+                .max_concurrent_queries_per_function
+                .unwrap_or_else(|| (sql_threads / 2).max(1))
+                .max(1);
+
+            let sql_coordinator_handle = std::thread::spawn(move || {
+                info!("started sql coordinator thread");
+                run_sql_coordinator(
+                    worker_threads,
+                    max_concurrent_queries_per_tenant,
+                    max_concurrent_queries_per_function,
+                    sql_rx,
+                    sql_worker_txs,
+                    sql_done_rx,
+                );
+            });
+
             let sql_cores = cpu_info.as_ref()
                 .map(|v| v.logical_processor_ids().iter().take(sql_threads).map(|v| Some(*v)).collect::<Vec<_>>())
                 .unwrap_or(std::iter::repeat_n(None, sql_threads).collect());
 
             let mut sql_worker_handles = Vec::new();
-            for (sql_worker_id, (sql_worker, sql_thread_rx)) in sql_cores.into_iter().zip(sql_thread_rx).enumerate() {
-                let sql_rx = sql_rx.clone();
-                let config = self.config.sql.as_ref().cloned().unwrap_or_default();
+            for (sql_worker_id, (sql_worker, worker_rx)) in sql_cores.into_iter().zip(sql_worker_rxs).enumerate() {
+                let databases_path = sql_config.path.clone();
+                let done_tx = sql_done_tx.clone();
 
                 let handle = std::thread::spawn(move || {
                     let worker = sql_worker;
@@ -226,10 +250,11 @@ mod start {
 
                     info!(sql_worker_id, "started sql thread");
 
-                    run_sql_task(config.path, worker_threads, sql_rx, sql_thread_rx);
+                    run_sql_task(sql_worker_id, databases_path, sql_query_timeout, worker_rx, done_tx);
                 });
                 sql_worker_handles.push(handle);
             }
+            drop(sql_done_tx);
 
             let kv_thread_handle = {
                 std::thread::spawn(move || {
@@ -299,6 +324,7 @@ mod start {
                     management_tx,
 
                     worker_handles,
+                    sql_coordinator_handle,
                     sql_worker_handles,
                     compiler_thread_handle,
                     management_thread_handle,
@@ -328,6 +354,7 @@ struct ServerThreads {
     management_tx: flume::Sender<ManagementMessage>,
 
     worker_handles: Vec<JoinHandle<()>>,
+    sql_coordinator_handle: JoinHandle<()>,
     sql_worker_handles: Vec<JoinHandle<()>>,
     compiler_thread_handle: JoinHandle<()>,
     management_thread_handle: JoinHandle<()>,
@@ -347,6 +374,7 @@ impl ServerThreads {
                 error!("worker thread panic detected: {err:?}");
             }
         }
+        wait_until_finished("sql-coordinator", self.sql_coordinator_handle);
         for handle in self.sql_worker_handles {
             if let Err(err) = handle.join() {
                 error!("sql worker thread panic detected: {err:?}");

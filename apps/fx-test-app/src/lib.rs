@@ -22,7 +22,7 @@ use {
         random,
         blob,
         metrics::Counter,
-        sql::{SqlError, SqlValue},
+        sql::{SqlBatchError, SqlError, SqlValue},
         SqlDatabase,
     },
 };
@@ -75,6 +75,10 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/sql/attach-isolation", get(test_sql_attach_isolation))
             .route("/test/sql/migrate", get(test_sql_migrate))
             .route("/test/sql/slow", get(test_sql_slow))
+            .route("/test/sql/quick", get(test_sql_quick))
+            .route("/test/sql/runaway", get(test_sql_runaway))
+            .route("/test/sql/runaway-batch", get(test_sql_runaway_batch))
+            .route("/test/sql/runaway-migrate", get(test_sql_runaway_migrate))
             .route("/test/sql/contention/setup", get(test_sql_contention_setup))
             .route("/test/sql/contention/expensive-write", get(test_sql_contention_expensive_write))
             .route("/test/sql/contention/read", get(test_sql_contention_read))
@@ -225,6 +229,43 @@ async fn test_sql_slow() -> &'static str {
     database.exec(SqlQuery::new("with recursive cnt(x) AS (select 1 union all select x + 1 from cnt where x < 5000000) select count(*) from cnt")).await.unwrap();
 
     "ok.\n"
+}
+
+async fn test_sql_quick() -> &'static str {
+    let database = fx::sql("app");
+    database.exec(SqlQuery::new("select 1")).await.unwrap();
+    "ok.\n"
+}
+
+async fn test_sql_runaway() -> &'static str {
+    let database = fx::sql("app");
+    match database.exec(SqlQuery::new("with recursive cnt(x) as (values(0) union all select x + 1 from cnt where x < 1000000000000) select count(*) from cnt")).await {
+        Ok(_) => "ok.\n",
+        Err(SqlError::QueryTimeout) => "timeout.\n",
+        Err(other) => panic!("unexpected sql error: {other:?}"),
+    }
+}
+
+async fn test_sql_runaway_batch() -> &'static str {
+    let database = fx::sql("app");
+    match database.batch(vec![SqlQuery::new("with recursive cnt(x) as (values(0) union all select x + 1 from cnt where x < 1000000000000) select count(*) from cnt")]).await {
+        Ok(()) => "ok.\n",
+        Err(SqlBatchError::QueryTimeout) => "timeout.\n",
+        Err(other) => panic!("unexpected sql batch error: {other:?}"),
+    }
+}
+
+async fn test_sql_runaway_migrate() -> &'static str {
+    let database = fx::sql("app");
+    match Migrations::new()
+        .with_migration(Migration::new("with recursive cnt(x) as (values(0) union all select x + 1 from cnt where x < 1000000000000) select count(*) from cnt"))
+        .run(&database)
+        .await
+    {
+        Ok(()) => "ok.\n",
+        Err(SqlMigrationError::QueryTimeout) => "timeout.\n",
+        Err(other) => panic!("unexpected sql migration error: {other:?}"),
+    }
 }
 
 async fn test_sql_contention_setup() -> &'static str {

@@ -58,6 +58,7 @@ impl FunctionInstance {
         runtime_services: RuntimeServices,
         limit_memory_bytes: Option<usize>,
         function_id: FunctionId,
+        tenant_id: String,
         instance_template: &wasmtime::InstancePre<FunctionInstanceState>,
         bindings: InstanceBindings,
         deployment_guard: Rc<DeploymentDropGuard>,
@@ -66,6 +67,7 @@ impl FunctionInstance {
             runtime_services,
             limit_memory_bytes,
             function_id,
+            tenant_id,
             bindings,
         ).map_err(FunctionInstanceInitError::from)?);
         store.limiter(|state| &mut state.limits);
@@ -624,6 +626,7 @@ pub(crate) struct FunctionInstanceState {
     pub(crate) runtime_services: RuntimeServices,
 
     pub(crate) function_id: FunctionId,
+    pub(crate) tenant_id: String,
     pub(crate) current_request_id: Option<String>,
 
     pub(crate) resource_set: FunctionResources,
@@ -658,6 +661,7 @@ pub mod function_instance_state_new {
             runtime_services: RuntimeServices,
             limit_memory_bytes: Option<usize>,
             function_id: FunctionId,
+            tenant_id: String,
             bindings: InstanceBindings,
         ) -> Result<Self, InitError> {
             let memory_budget = MemoryBudget::new(limit_memory_bytes);
@@ -679,6 +683,7 @@ pub mod function_instance_state_new {
                 runtime_services,
 
                 function_id,
+                tenant_id,
                 current_request_id: None,
 
                 resource_set: FunctionResources::new(),

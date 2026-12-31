@@ -127,6 +127,7 @@ impl SqlDatabase {
             abi_sql_capnp::sql_exec_result::result::Which::Error(err) => Err(match err.unwrap().get_error().which().unwrap() {
                 abi_sql_capnp::sql_exec_error::error::Which::BindingNotFound(_) => SqlError::BindingNotFound,
                 abi_sql_capnp::sql_exec_error::error::Which::DatabaseBusy(_) => SqlError::DatabaseBusy,
+                abi_sql_capnp::sql_exec_error::error::Which::QueryTimeout(_) => SqlError::QueryTimeout,
                 abi_sql_capnp::sql_exec_error::error::Which::RuntimeShutdown(_) => SqlError::RuntimeShutdown,
                 abi_sql_capnp::sql_exec_error::error::Which::FailedToReadRequest(_)
                 | abi_sql_capnp::sql_exec_error::error::Which::BadRequest(_) => SqlError::InternalSdkError,
@@ -179,6 +180,7 @@ impl SqlDatabase {
             abi_sql_capnp::sql_batch_result::result::Which::Error(err) => Err(match err.unwrap().get_error().which().unwrap() {
                 abi_sql_capnp::sql_batch_error::error::Which::BindingNotFound(_) => SqlBatchError::BindingNotFound,
                 abi_sql_capnp::sql_batch_error::error::Which::DatabaseBusy(_) => SqlBatchError::DatabaseBusy,
+                abi_sql_capnp::sql_batch_error::error::Which::QueryTimeout(_) => SqlBatchError::QueryTimeout,
                 abi_sql_capnp::sql_batch_error::error::Which::StatementFailed(err) => SqlBatchError::StatementFailed { reason: err.unwrap().to_string().unwrap() },
                 abi_sql_capnp::sql_batch_error::error::Which::RuntimeShutdown(_) => SqlBatchError::RuntimeShutdown,
                 abi_sql_capnp::sql_batch_error::error::Which::UnknownError(_) => SqlBatchError::UnknownError,

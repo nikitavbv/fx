@@ -342,6 +342,8 @@ impl DefinitionsMonitor {
             env
         };
 
+        let tenant_id = config.tenant_id.unwrap_or_else(|| function_id.as_string());
+
         let bindings_sql = config.bindings.iter()
             .flat_map(|v| v.sql.iter())
             .flat_map(|v| v.iter())
@@ -391,6 +393,7 @@ impl DefinitionsMonitor {
 
             worker.send_async(WorkerMessage::FunctionDeploy(Box::new(FunctionDeployMessage {
                 function_id: function_id.clone(),
+                tenant_id: tenant_id.clone(),
                 deployment_id: deployment_id.clone(),
                 module: module.clone(),
 

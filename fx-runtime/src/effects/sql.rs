@@ -9,7 +9,7 @@ use {
     fx_types::{capnp, abi_sql_capnp},
     crate::{
         tasks::sql::{SqlTaskBatchError, SqlTaskMigrationError, SqlMessage, SqlExecMessage, SqlBatchMessage, SqlMigrateMessage, SqlController},
-        function::instance::FunctionInstanceState,
+        function::{FunctionId, instance::FunctionInstanceState},
         effects::fetch::FetchProgress,
         triggers::http::HttpBody,
         definitions::bindings::SqlBindingConfig,
@@ -36,6 +36,8 @@ pub(crate) enum SqlMigrationError {
     BindingNotFound,
     #[error("database is locked")]
     DatabaseBusy,
+    #[error("query timed out")]
+    QueryTimeout,
     #[error("failed to read request")]
     FailedToReadRequest,
     #[error("failed to run migration because of incorrect request")]
@@ -61,6 +63,7 @@ impl From<SqlTaskMigrationError> for SqlMigrationError {
     fn from(err: SqlTaskMigrationError) -> Self {
         match err {
             SqlTaskMigrationError::DatabaseBusy => Self::DatabaseBusy,
+            SqlTaskMigrationError::QueryTimeout => Self::QueryTimeout,
             SqlTaskMigrationError::MigrationExecutionError { message } => Self::MigrationExecutionError { message },
             SqlTaskMigrationError::SqlError { message } => Self::SqlError { message },
             SqlTaskMigrationError::UnknownError => Self::UnknownError,
@@ -75,6 +78,8 @@ pub(crate) enum SqlBatchError {
     BindingNotFound,
     #[error("database is locked")]
     DatabaseBusy,
+    #[error("query timed out")]
+    QueryTimeout,
     #[error("statement failed: {reason:?}")]
     StatementFailed { reason: String },
     #[error("runtime is being shut down")]
@@ -91,6 +96,7 @@ impl From<SqlTaskBatchError> for SqlBatchError {
     fn from(err: SqlTaskBatchError) -> Self {
         match err {
             SqlTaskBatchError::DatabaseBusy => Self::DatabaseBusy,
+            SqlTaskBatchError::QueryTimeout => Self::QueryTimeout,
             SqlTaskBatchError::StatementFailed { reason } => Self::StatementFailed { reason },
             SqlTaskBatchError::UnknownError => Self::UnknownError,
             SqlTaskBatchError::RuntimeError => Self::RuntimeError,
@@ -270,6 +276,8 @@ pub(crate) enum SqlQueryError {
     BindingNotFound,
     #[error("database is locked")]
     DatabaseBusy,
+    #[error("query timed out")]
+    QueryTimeout,
     #[error("runtime is being shutdown")]
     RuntimeShutdown,
     #[error("failed to read request")]
@@ -291,6 +299,7 @@ impl From<SqlQueryExecutionError> for SqlQueryError {
     fn from(value: SqlQueryExecutionError) -> Self {
         match value {
             SqlQueryExecutionError::DatabaseBusy => Self::DatabaseBusy,
+            SqlQueryExecutionError::QueryTimeout => Self::QueryTimeout,
             SqlQueryExecutionError::StatementError(reason) => Self::StatementError(reason),
             SqlQueryExecutionError::TextValueDecodeError => Self::TextValueDecodeError,
             SqlQueryExecutionError::UnknownError => Self::UnknownError,
@@ -304,6 +313,8 @@ impl From<SqlQueryExecutionError> for SqlQueryError {
 pub(crate) enum SqlQueryExecutionError {
     #[error("database is locked")]
     DatabaseBusy,
+    #[error("query timed out")]
+    QueryTimeout,
     #[error("sql statement error: {0:?}")]
     StatementError(String),
     #[error("failed to convert database text value to utf8 string")]
@@ -317,11 +328,13 @@ pub(crate) enum SqlQueryExecutionError {
 pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Request<HttpBody>, fetch_progress: Rc<RefCell<FetchProgress>>) -> futures::future::LocalBoxFuture<'static, http::Response<HttpBody>> {
     match req.uri().path() {
         "/exec" => {
+            let function_id = state.function_id.clone();
+            let tenant_id = state.tenant_id.clone();
             let bindings = state.bindings.sql.clone();
             let sql_tx = state.runtime_services.sql.clone();
 
             async move {
-                let exec_result = handle_exec_request(bindings, sql_tx, req).await;
+                let exec_result = handle_exec_request(function_id, tenant_id, bindings, sql_tx, req).await;
 
                 let mut message = capnp::message::Builder::new_default();
                 let sql_exec_result_message = message.init_root::<abi_sql_capnp::sql_exec_result::Builder>();
@@ -349,6 +362,7 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
                         match err {
                             SqlQueryError::BindingNotFound => response_error.set_binding_not_found(()),
                             SqlQueryError::DatabaseBusy => response_error.set_database_busy(()),
+                            SqlQueryError::QueryTimeout => response_error.set_query_timeout(()),
                             SqlQueryError::RuntimeShutdown => response_error.set_runtime_shutdown(()),
                             SqlQueryError::FailedToReadRequest => response_error.set_failed_to_read_request(()),
                             SqlQueryError::BadRequest => response_error.set_bad_request(()),
@@ -366,13 +380,15 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
             }.boxed_local()
         },
         "/migrate" => {
+            let function_id = state.function_id.clone();
+            let tenant_id = state.tenant_id.clone();
             let bindings = state.bindings.sql.clone();
             let sql_controller = state.runtime_services.sql.clone();
 
             async move {
                 *fetch_progress.borrow_mut() = FetchProgress::TaskStarted;
 
-                let migrate_result = handle_migrate_request(bindings, sql_controller, req, fetch_progress).await;
+                let migrate_result = handle_migrate_request(function_id, tenant_id, bindings, sql_controller, req, fetch_progress).await;
 
                 let mut message = capnp::message::Builder::new_default();
 
@@ -387,6 +403,7 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
                         let mut response_error = sql_migrate_result.init_error().init_error();
                         match err {
                             SqlMigrationError::DatabaseBusy => response_error.set_database_busy(()),
+                            SqlMigrationError::QueryTimeout => response_error.set_query_timeout(()),
                             SqlMigrationError::FailedToReadRequest => response_error.set_failed_to_read_request(()),
                             SqlMigrationError::BadRequest => response_error.set_bad_request(()),
                             SqlMigrationError::BindingNotFound => response_error.set_binding_not_found(()),
@@ -410,6 +427,8 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
             }.boxed_local()
         },
         "/batch" => {
+            let function_id = state.function_id.clone();
+            let tenant_id = state.tenant_id.clone();
             let bindings = state.bindings.sql.clone();
             let sql_tx = state.runtime_services.sql.clone();
 
@@ -464,9 +483,11 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
                         Some(binding) => {
                             let (response_tx, response_rx) = oneshot::channel();
                             match sql_tx.send_message(SqlMessage::Batch(SqlBatchMessage {
+                                function_id,
+                                tenant_id,
                                 binding: binding.clone(),
                                 queries,
-                                response: response_tx
+                                response: response_tx,
                             })) {
                                 Ok(()) => response_rx.await
                                     .map_err(|_| SqlBatchError::RuntimeShutdown)
@@ -491,6 +512,7 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
                         let mut response_error = sql_batch_result_message.init_error().init_error();
                         match err {
                             SqlBatchError::DatabaseBusy => response_error.set_database_busy(()),
+                            SqlBatchError::QueryTimeout => response_error.set_query_timeout(()),
                             SqlBatchError::BindingNotFound => response_error.set_binding_not_found(()),
                             SqlBatchError::StatementFailed { reason } => response_error.set_statement_failed(&reason),
                             SqlBatchError::RuntimeShutdown => response_error.set_runtime_shutdown(()),
@@ -514,7 +536,7 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
     }
 }
 
-async fn handle_exec_request(bindings: HashMap<String, SqlBindingConfig>, sql_tx: SqlController, req: http::Request<HttpBody>) -> Result<Vec<SqlRow>, SqlQueryError> {
+async fn handle_exec_request(function_id: FunctionId, tenant_id: String, bindings: HashMap<String, SqlBindingConfig>, sql_tx: SqlController, req: http::Request<HttpBody>) -> Result<Vec<SqlRow>, SqlQueryError> {
     let bytes: Bytes = req.into_body().collect().await.map_err(|_| SqlQueryError::FailedToReadRequest)?.to_bytes();
 
     let request_reader = capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), capnp::message::ReaderOptions::default())
@@ -548,6 +570,8 @@ async fn handle_exec_request(bindings: HashMap<String, SqlBindingConfig>, sql_tx
         Some(binding) => {
             let (response_tx, response_rx) = oneshot::channel();
             sql_tx.send_message(SqlMessage::Exec(SqlExecMessage {
+                function_id,
+                tenant_id,
                 binding: binding.clone(),
                 statement: message.get_statement()
                     .map_err(|_| SqlQueryError::BadRequest)?
@@ -565,7 +589,7 @@ async fn handle_exec_request(bindings: HashMap<String, SqlBindingConfig>, sql_tx
     }
 }
 
-async fn handle_migrate_request(bindings: HashMap<String, SqlBindingConfig>, sql_controller: SqlController, req: http::Request<HttpBody>, fetch_progress: Rc<RefCell<FetchProgress>>) -> Result<(), SqlMigrationError> {
+async fn handle_migrate_request(function_id: FunctionId, tenant_id: String, bindings: HashMap<String, SqlBindingConfig>, sql_controller: SqlController, req: http::Request<HttpBody>, fetch_progress: Rc<RefCell<FetchProgress>>) -> Result<(), SqlMigrationError> {
     let bytes: Bytes = req.into_body().collect().await
         .map_err(|_| SqlMigrationError::FailedToReadRequest)?
         .to_bytes();
@@ -598,11 +622,13 @@ async fn handle_migrate_request(bindings: HashMap<String, SqlBindingConfig>, sql
 
             match migrations {
                 Ok(migrations) => {
-                    let send_result = sql_controller.send_message_migrate(SqlMigrateMessage {
+                    let send_result = sql_controller.send_message(SqlMessage::Migrate(SqlMigrateMessage {
+                        function_id,
+                        tenant_id,
                         binding: binding.clone(),
                         migrations,
                         response: response_tx,
-                    });
+                    }));
 
                     match send_result {
                         Ok(_) => {

@@ -79,14 +79,27 @@ impl Default for ServerPort {
 #[derive(Deserialize, Clone)]
 pub struct SqlConfig {
     pub path: PathBuf,
+    #[serde(default = "default_sql_query_timeout_ms")]
+    pub query_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub max_concurrent_queries_per_tenant: Option<usize>,
+    #[serde(default)]
+    pub max_concurrent_queries_per_function: Option<usize>,
 }
 
 impl Default for SqlConfig {
     fn default() -> Self {
         Self {
             path: "/var/lib/fx/sql".parse().unwrap(),
+            query_timeout_ms: default_sql_query_timeout_ms(),
+            max_concurrent_queries_per_tenant: None,
+            max_concurrent_queries_per_function: None,
         }
     }
+}
+
+fn default_sql_query_timeout_ms() -> Option<u64> {
+    Some(5_000)
 }
 
 #[derive(Deserialize, Clone)]
@@ -151,6 +164,7 @@ fn default_introspection_port() -> u16 {
 pub struct FunctionConfig {
     #[serde(skip_deserializing)]
     pub config_path: Option<PathBuf>,
+    pub tenant_id: Option<String>,
     pub logger: Option<LoggerConfig>,
     pub limits: Option<LimitsConfig>,
     pub network: Option<NetworkConfig>,
@@ -164,6 +178,7 @@ impl FunctionConfig {
     pub fn new(config_path: PathBuf) -> Self {
         Self {
             config_path: Some(config_path),
+            tenant_id: None,
             logger: None,
             limits: None,
             network: None,
@@ -172,6 +187,11 @@ impl FunctionConfig {
             triggers: None,
             bindings: None,
         }
+    }
+
+    pub fn with_tenant_id(mut self, tenant_id: String) -> Self {
+        self.tenant_id = Some(tenant_id);
+        self
     }
 
     pub fn with_limits(mut self, limits: LimitsConfig) -> Self {
