@@ -16,6 +16,7 @@ struct KvSetResponse {
         bindingNotFound @3 :Void;
         failedToReadRequest @4 :Void;
         badRequest @5 :Void;
+        memoryLimitExceeded @6 :Void;
     }
 }
 

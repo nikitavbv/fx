@@ -16,7 +16,7 @@ use {
         sleep,
         HttpRequest,
         HttpResponse,
-        io::{http::{fetch, FetchError, HttpBody}, blob::{BlobGetError, BlobPutError, BlobDeleteError}, kv::{self, KvSetNxPxError}, env, tasks},
+        io::{http::{fetch, FetchError, HttpBody}, blob::{BlobGetError, BlobPutError, BlobDeleteError}, kv::{self, KvSetError, KvSetNxPxError}, env, tasks},
         StatusCode,
         utils::{axum::handle_request, migrations::{Migrations, Migration, SqlMigrationError}},
         random,
@@ -129,6 +129,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/kv/pubsub/subscribe", get(kv_pubsub_subscribe))
             .route("/test/kv/pubsub/publish", post(kv_pubsub_publish))
             .route("/test/kv/invalid-request/{endpoint}", get(kv_invalid_request))
+            .route("/test/kv/memory-limits", get(kv_memory_limits))
             .route("/test/tasks/background/start", post(kv_tasks_background_start))
             .route("/test/tasks/background/status", get(kv_tasks_background_status))
             .route("/test/tasks/background/complete", post(tasks_background_complete))
@@ -845,6 +846,33 @@ async fn kv_simple() -> &'static str {
     assert_eq!(result, "hello kv!");
 
     "ok."
+}
+
+async fn kv_memory_limits() -> &'static str {
+    let ns_a = kv::Kv::new("ns-a");
+    let ns_b = kv::Kv::new("ns-b");
+    let ns_c = kv::Kv::new("ns-c");
+
+    ns_a.set("k1", vec![b'a'; 600 * 1024]).await.unwrap();
+    assert!(matches!(ns_a.set("k2", vec![b'a'; 600 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
+
+    ns_a.set("k1", vec![b'a'; 600 * 1024]).await.unwrap();
+
+    ns_a.delex_ifeq("k1", vec![b'a'; 600 * 1024]).await;
+    ns_a.set("k2", vec![b'a'; 600 * 1024]).await.unwrap();
+
+    ns_b.set("b1", vec![b'a'; 800 * 1024]).await.unwrap();
+    assert!(matches!(ns_c.set("c1", vec![b'a'; 800 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
+
+    ns_a.set_nx_px("k2", vec![b'a'; 600 * 1024], false, Some(Duration::from_millis(50))).await.unwrap();
+    assert!(matches!(ns_c.set("c1", vec![b'a'; 800 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
+    sleep(Duration::from_millis(200)).await.unwrap();
+    ns_c.set("c1", vec![b'a'; 800 * 1024]).await.unwrap();
+
+    ns_a.set("k3", vec![b'a'; 400 * 1024]).await.unwrap();
+    assert!(matches!(ns_a.set("k4", vec![b'a'; 100 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
+
+    "ok.\n"
 }
 
 async fn kv_invalid_request(axum::extract::Path(endpoint): axum::extract::Path<String>) -> (StatusCode, String) {

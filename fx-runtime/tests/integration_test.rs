@@ -20,6 +20,7 @@ use {
             LoggerConfig,
             SqlConfig,
             BlobConfig,
+            KvConfig,
             SqlBindingConfig,
             FunctionBindingConfig,
             LimitsConfig,
@@ -1163,6 +1164,7 @@ async fn preemption() {
         blob: Some(BlobConfig {
             path: "/tmp/fx/blob".parse().unwrap(),
         }),
+        kv: None,
         management: Some(ManagementConfig {
             function_invocations_log_enabled: Some(true),
         }),
@@ -1506,6 +1508,7 @@ async fn requests_wait_for_the_first_definitions_scan_instead_of_failing() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9002 }),
@@ -1546,6 +1549,7 @@ async fn updating_only_wasm_file_reloads_function() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9010 }),
@@ -1605,6 +1609,7 @@ async fn deleting_definition_removes_function() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9011 }),
@@ -1662,6 +1667,7 @@ async fn invalid_cron_schedule_does_not_crash_monitor() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9012 }),
@@ -1784,6 +1790,7 @@ async fn concurrent_requests_on_one_instance_are_not_serialized() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9005 }),
@@ -1821,6 +1828,7 @@ async fn completed_background_tasks_do_not_leak_memory() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9006 }),
@@ -1869,6 +1877,7 @@ async fn busy_function_body_drop_does_not_block_worker_for_other_functions() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9007 }),
@@ -1941,6 +1950,7 @@ async fn client_disconnect_mid_execution_does_not_corrupt_instance() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9008 }),
@@ -2038,6 +2048,7 @@ async fn invalid_metric_id_does_not_panic_worker() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9009 }),
@@ -2098,6 +2109,7 @@ async fn graceful_shutdown_stops_server_and_releases_ports() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: true, port: 9013 }),
@@ -2156,6 +2168,7 @@ async fn graceful_shutdown_waits_for_in_flight_requests() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9014 }),
@@ -2250,6 +2263,7 @@ async fn redeploy_cleans_up_old_deployment() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9015 }),
@@ -2329,6 +2343,7 @@ async fn redeploying_function_replaces_cron_schedule() {
             ..Default::default()
         }),
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9016 }),
@@ -2422,6 +2437,7 @@ async fn deleting_definition_stops_cron_tasks() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: true, port: 9017 }),
@@ -2501,6 +2517,7 @@ async fn redeploying_function_closes_old_sql_connections() {
             ..Default::default()
         }),
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9018 }),
@@ -2587,6 +2604,7 @@ async fn deleting_definition_closes_sql_connections() {
             ..Default::default()
         }),
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9019 }),
@@ -2702,6 +2720,7 @@ async fn http_connection_limits_reject_excess_connections() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9020 }),
@@ -2755,6 +2774,7 @@ async fn http_max_connections_enforced() {
         cron_data_path: None,
         sql: None,
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9021 }),
@@ -2907,6 +2927,7 @@ async fn sql_tenant_isolation_and_query_timeout() {
             ..Default::default()
         }),
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9022 }),
@@ -2989,6 +3010,7 @@ async fn sql_function_cap_and_disconnect_cancellation() {
             max_concurrent_queries_per_function: Some(2),
         }),
         blob: None,
+        kv: None,
         management: None,
         logger: None,
         introspection: Some(IntrospectionConfig { enabled: false, port: 9023 }),
@@ -3047,6 +3069,22 @@ async fn sql_function_cap_and_disconnect_cancellation() {
     assert!(elapsed < Duration::from_millis(500), "disconnected runaway queries were not cancelled promptly: took {elapsed:?}");
 }
 
+#[tokio::test]
+async fn kv_memory_limits_per_namespace_and_per_tenant() {
+    assert_eq!(KvConfig::default().max_memory_bytes_per_namespace, Some(32 * 1024 * 1024));
+    assert_eq!(KvConfig::default().max_memory_bytes_per_tenant, Some(64 * 1024 * 1024));
+
+    let client = init_fx_server().await;
+
+    let res = client.get("/test/kv/memory-limits").header("Host", "kv-limit-attacker.fx.local").send().await.unwrap();
+    assert_eq!(200, res.status().as_u16());
+    assert_eq!("ok.\n", res.text().await.unwrap());
+
+    let res = client.get("/test/kv/simple").send().await.unwrap();
+    assert_eq!(200, res.status().as_u16());
+    assert_eq!("ok.", res.text().await.unwrap());
+}
+
 fn parse_resource_metric(metrics: &str, function_id: &str, resource_type: &str) -> Option<u64> {
     let function_label = format!("function_id=\"{function_id}\"");
     let resource_label = format!("resource_type=\"{resource_type}\"");
@@ -3095,6 +3133,10 @@ async fn init_fx_server() -> TestClient {
                         }),
                         blob: Some(BlobConfig {
                             path: "/tmp/fx/blob".parse().unwrap(),
+                        }),
+                        kv: Some(KvConfig {
+                            max_memory_bytes_per_namespace: Some(1024 * 1024),
+                            max_memory_bytes_per_tenant: Some(2 * 1024 * 1024),
                         }),
                         management: Some(ManagementConfig {
                             function_invocations_log_enabled: Some(true),
@@ -3405,6 +3447,17 @@ async fn init_fx_server() -> TestClient {
                                 .with_code_inline(build_table_limit_test_wasm(&[unbounded_table; 100], &[])),
                         ).await.unwrap();
                     }
+
+                    server.deploy_function(
+                        FunctionId::new("kv-limit-attacker"),
+                        FunctionConfig::new("/tmp/fx/functions/kv-limit-attacker.fx.yaml".into())
+                            .with_tenant_id("kv-limit-attacker".to_owned())
+                            .with_code_inline(fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap())
+                            .with_trigger_http(Some("kv-limit-attacker.fx.local".to_owned()))
+                            .with_binding_kv("ns-a".to_owned(), "kv-limit-attacker-a".to_owned())
+                            .with_binding_kv("ns-b".to_owned(), "kv-limit-attacker-b".to_owned())
+                            .with_binding_kv("ns-c".to_owned(), "kv-limit-attacker-c".to_owned()),
+                    ).await.unwrap();
 
                     TestServer {
                         server,

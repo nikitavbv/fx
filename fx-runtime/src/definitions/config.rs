@@ -19,6 +19,7 @@ pub struct ServerConfig {
     pub cron_data_path: Option<String>,
     pub sql: Option<SqlConfig>,
     pub blob: Option<BlobConfig>,
+    pub kv: Option<KvConfig>,
 
     pub management: Option<ManagementConfig>,
 
@@ -113,6 +114,31 @@ impl Default for BlobConfig {
             path: "/var/lib/fx/blob".parse().unwrap(),
         }
     }
+}
+
+#[derive(Deserialize, Clone)]
+pub struct KvConfig {
+    #[serde(default = "default_kv_max_memory_bytes_per_namespace")]
+    pub max_memory_bytes_per_namespace: Option<usize>,
+    #[serde(default = "default_kv_max_memory_bytes_per_tenant")]
+    pub max_memory_bytes_per_tenant: Option<usize>,
+}
+
+impl Default for KvConfig {
+    fn default() -> Self {
+        Self {
+            max_memory_bytes_per_namespace: default_kv_max_memory_bytes_per_namespace(),
+            max_memory_bytes_per_tenant: default_kv_max_memory_bytes_per_tenant(),
+        }
+    }
+}
+
+fn default_kv_max_memory_bytes_per_namespace() -> Option<usize> {
+    Some(32 * 1024 * 1024)
+}
+
+fn default_kv_max_memory_bytes_per_tenant() -> Option<usize> {
+    Some(64 * 1024 * 1024)
 }
 
 #[derive(Deserialize, Clone)]

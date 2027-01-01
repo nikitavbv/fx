@@ -47,12 +47,16 @@ impl KvSetRequest {
 pub(crate) enum KvSetError {
     #[error("key already exists")]
     AlreadyExists,
+    #[error("kv memory limit exceeded")]
+    MemoryLimitExceeded,
 }
 
 #[derive(Debug, Error)]
 pub(crate) enum KvSetHandlerError {
     #[error("key already exists")]
     AlreadyExists,
+    #[error("kv memory limit exceeded")]
+    MemoryLimitExceeded,
     #[error("runtime is being shut down")]
     RuntimeShutdown,
     #[error("binding with requested name is not found")]
@@ -65,6 +69,7 @@ impl From<KvSetError> for KvSetHandlerError {
     fn from(err: KvSetError) -> Self {
         match err {
             KvSetError::AlreadyExists => Self::AlreadyExists,
+            KvSetError::MemoryLimitExceeded => Self::MemoryLimitExceeded,
         }
     }
 }
@@ -122,7 +127,7 @@ pub(crate) enum KvSubscriptionHandlerError {
 pub(crate) fn handle_kv_request(state: &FunctionInstanceState, req: http::Request<HttpBody>) -> futures::future::LocalBoxFuture<'static, http::Response<HttpBody>> {
     match req.uri().path() {
         "/get" => handle_kv_get(state.runtime_services.kv.clone(), state.bindings.kv.clone(), req).boxed_local(),
-        "/set" => handle_kv_set(state.runtime_services.kv.clone(), state.bindings.kv.clone(), req).boxed_local(),
+        "/set" => handle_kv_set(state.runtime_services.kv.clone(), state.bindings.kv.clone(), state.tenant_id.clone(), req).boxed_local(),
         "/publish" => handle_kv_publish(state.runtime_services.kv.clone(), state.bindings.kv.clone(), req).boxed_local(),
         "/delex_ifeq" => handle_kv_delex_ifeq(state.runtime_services.kv.clone(), state.bindings.kv.clone(), req).boxed_local(),
         "/subscribe" => handle_kv_subscribe(state.runtime_services.kv.clone(), state.bindings.kv.clone(), req).boxed_local(),
@@ -175,8 +180,8 @@ async fn handle_kv_get(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String
     http::Response::new(HttpBody::for_bytes(capnp::serialize::write_message_to_words(&message).into()))
 }
 
-async fn handle_kv_set(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> http::Response<HttpBody> {
-    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, req: http::Request<HttpBody>) -> Result<(), KvSetHandlerError> {
+async fn handle_kv_set(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String, KvBindingConfig>, tenant_id: String, req: http::Request<HttpBody>) -> http::Response<HttpBody> {
+    async fn handler(kv_tx: flume::Sender<KvMessage>, bindings: &HashMap<String, KvBindingConfig>, tenant_id: String, req: http::Request<HttpBody>) -> Result<(), KvSetHandlerError> {
         let bytes: Bytes = req.into_body().collect().await.map_err(|_| KvSetHandlerError::BadRequest)?.to_bytes();
         let request_reader = capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), capnp::message::ReaderOptions::default())
             .map_err(|_| KvSetHandlerError::BadRequest)?;
@@ -200,13 +205,13 @@ async fn handle_kv_set(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String
 
         kv_tx.send_async(KvMessage {
             namespace,
-            operation: KvOperation::Set(req, on_done),
+            operation: KvOperation::Set { tenant_id, request: req, result: on_done },
         }).await.map_err(|_| KvSetHandlerError::RuntimeShutdown)?;
 
         on_done_rx.await.map_err(|_| KvSetHandlerError::RuntimeShutdown)?.map_err(KvSetHandlerError::from)
     }
 
-    let kv_set_response = handler(kv_tx, &bindings, req).await;
+    let kv_set_response = handler(kv_tx, &bindings, tenant_id, req).await;
 
     let mut message = capnp::message::Builder::new_default();
     let response = message.init_root::<abi_kv_capnp::kv_set_response::Builder>();
@@ -215,6 +220,7 @@ async fn handle_kv_set(kv_tx: flume::Sender<KvMessage>, bindings: HashMap<String
     match kv_set_response {
         Ok(()) => response.set_ok(()),
         Err(KvSetHandlerError::AlreadyExists) => response.set_already_exists(()),
+        Err(KvSetHandlerError::MemoryLimitExceeded) => response.set_memory_limit_exceeded(()),
         Err(KvSetHandlerError::RuntimeShutdown) => response.set_runtime_shutdown(()),
         Err(KvSetHandlerError::BindingNotFound) => response.set_binding_not_found(()),
         Err(KvSetHandlerError::BadRequest) => response.set_bad_request(()),

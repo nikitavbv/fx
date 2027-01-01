@@ -257,9 +257,11 @@ mod start {
             drop(sql_done_tx);
 
             let kv_thread_handle = {
+                let config = self.config.kv.as_ref().cloned().unwrap_or_default();
+
                 std::thread::spawn(move || {
                     info!("started kv thread");
-                    run_kv_task(kv_rx);
+                    run_kv_task(config, kv_rx);
                 })
             };
 

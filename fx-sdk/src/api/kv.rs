@@ -47,6 +47,7 @@ impl Kv {
             abi_kv_capnp::kv_set_response::response::Which::BindingNotFound(()) => Err(KvSetError::BindingNotFound),
             abi_kv_capnp::kv_set_response::response::Which::FailedToReadRequest(())
             | abi_kv_capnp::kv_set_response::response::Which::BadRequest(()) => Err(KvSetError::InternalSdkError),
+            abi_kv_capnp::kv_set_response::response::Which::MemoryLimitExceeded(()) => Err(KvSetError::MemoryLimitExceeded),
         }
     }
 
@@ -80,6 +81,7 @@ impl Kv {
             abi_kv_capnp::kv_set_response::response::Which::BindingNotFound(()) => Err(KvSetNxPxError::BindingNotFound),
             abi_kv_capnp::kv_set_response::response::Which::FailedToReadRequest(())
             | abi_kv_capnp::kv_set_response::response::Which::BadRequest(()) => Err(KvSetNxPxError::InternalSdkError),
+            abi_kv_capnp::kv_set_response::response::Which::MemoryLimitExceeded(()) => Err(KvSetNxPxError::MemoryLimitExceeded),
         }
     }
 
@@ -317,6 +319,8 @@ impl AsValue for &[u8] {
 pub enum KvSetNxPxError {
     #[error("nx condition violated: key already exists")]
     AlreadyExists,
+    #[error("kv memory limit exceeded")]
+    MemoryLimitExceeded,
     #[error("internal sdk error")]
     InternalSdkError,
     #[error("runtime is being shut down")]
@@ -331,6 +335,7 @@ impl From<KvSetError> for KvSetNxPxError {
             KvSetError::InternalSdkError => Self::InternalSdkError,
             KvSetError::RuntimeShutdown => Self::RuntimeShutdown,
             KvSetError::AlreadyExists => Self::AlreadyExists,
+            KvSetError::MemoryLimitExceeded => Self::MemoryLimitExceeded,
             KvSetError::BindingNotFound => Self::BindingNotFound,
         }
     }
@@ -379,6 +384,8 @@ impl From<&KvSetResponseResourceId> for u64 {
 pub enum KvSetError {
     #[error("key already exists")]
     AlreadyExists,
+    #[error("kv memory limit exceeded")]
+    MemoryLimitExceeded,
     #[error("runtime is being shutdown")]
     RuntimeShutdown,
     #[error("internal sdk error")]
