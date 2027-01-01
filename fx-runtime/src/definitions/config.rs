@@ -337,17 +337,24 @@ impl FunctionConfig {
 #[derive(Deserialize, Debug, Clone, Eq, PartialEq)]
 pub struct LimitsConfig {
     pub memory_bytes: Option<usize>,
+    pub metrics_memory_bytes: Option<usize>,
 }
 
 impl LimitsConfig {
     pub fn new() -> Self {
         Self {
             memory_bytes: None,
+            metrics_memory_bytes: None,
         }
     }
 
     pub fn with_memory_bytes(mut self, memory_bytes: usize) -> Self {
         self.memory_bytes = Some(memory_bytes);
+        self
+    }
+
+    pub fn with_metrics_memory_bytes(mut self, metrics_memory_bytes: usize) -> Self {
+        self.metrics_memory_bytes = Some(metrics_memory_bytes);
         self
     }
 }

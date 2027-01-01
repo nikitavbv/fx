@@ -258,6 +258,7 @@ pub enum MetricsCounterRegisterResultCode {
     FailedToReadRequest = 1,
     BadRequest = 2,
     ResultAddrOutOfMemoryBounds = 3,
+    MemoryLimitExceeded = 4,
 }
 
 #[derive(TryFromPrimitive)]

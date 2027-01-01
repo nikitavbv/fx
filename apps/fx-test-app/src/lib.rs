@@ -21,7 +21,7 @@ use {
         utils::{axum::handle_request, migrations::{Migrations, Migration, SqlMigrationError}},
         random,
         blob,
-        metrics::Counter,
+        metrics::{Counter, with_label_values::CounterRegisterError},
         sql::{SqlBatchError, SqlError, SqlValue},
         SqlDatabase,
     },
@@ -117,6 +117,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/metrics/counter-increment", get(test_metrics_counter_increment))
             .route("/test/metrics/counter-with-labels-increment", get(test_metrics_counter_with_labels_increment))
             .route("/test/metrics/invalid-id", get(test_metrics_invalid_id))
+            .route("/test/metrics/memory-limit", get(test_metrics_memory_limit))
             .route("/test/unknown-import", get(test_unknown_import))
             .route("/test/cron", get(read_cron_status))
             .route("/test/cron/custom-endpoint", get(read_cron_custom_endpoint_status))
@@ -734,6 +735,14 @@ async fn test_metrics_invalid_id() -> &'static str {
         fx_metrics_gauge_update(999, 1);
     }
     "ok.\n"
+}
+
+async fn test_metrics_memory_limit() -> (StatusCode, &'static str) {
+    match Counter::new("a".repeat(8 * 1024 * 1024)) {
+        Err(CounterRegisterError::MemoryLimitExceeded) => (StatusCode::OK, "ok"),
+        Ok(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unexpectedly registered oversized metric"),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unexpected error"),
+    }
 }
 
 async fn test_unknown_import() -> &'static str {

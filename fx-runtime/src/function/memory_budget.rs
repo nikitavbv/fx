@@ -12,7 +12,10 @@ use {
     send_wrapper::SendWrapper,
     thiserror::Error,
     crate::{
-        effects::fetch::{FetchResultFuture, FetchResultResource, HttpStreamError},
+        effects::{
+            fetch::{FetchResultFuture, FetchResultResource, HttpStreamError},
+            metrics::MetricKey,
+        },
         triggers::http::HttpBody,
     },
 };
@@ -93,6 +96,26 @@ impl EstimateMemoryUsage for ValueRef<'_> {
             ValueRef::Text(v) | ValueRef::Blob(v) => v.len(),
             ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) => 0,
         })
+    }
+}
+
+impl EstimateMemoryUsage for MetricKey {
+    fn estimated_memory_bytes(&self) -> usize {
+        let label_strings_bytes = self.labels
+            .iter()
+            .map(|(k, v)| k.capacity().saturating_add(v.capacity()))
+            .fold(0usize, usize::saturating_add);
+        std::mem::size_of::<Self>()
+            .saturating_add(self.name.capacity())
+            .saturating_add(self.labels.capacity().saturating_mul(std::mem::size_of::<(String, String)>().saturating_add(64)))
+            .saturating_add(label_strings_bytes)
+            .saturating_add(192)
+    }
+}
+
+impl<T: EstimateMemoryUsage> EstimateMemoryUsage for Rc<T> {
+    fn estimated_memory_bytes(&self) -> usize {
+        self.as_ref().estimated_memory_bytes()
     }
 }
 

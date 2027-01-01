@@ -1,5 +1,5 @@
 use {
-    std::{collections::HashMap, sync::Arc, time::Duration, path::Path},
+    std::{collections::HashMap, rc::Rc, time::Duration, path::Path},
     tracing::error,
     send_wrapper::SendWrapper,
     tokio::{sync::oneshot, io::AsyncWriteExt},
@@ -145,8 +145,8 @@ pub(crate) fn run_management_task(
     let local_set = tokio::task::LocalSet::new();
 
     let runtime_state = RuntimeState::new();
-    let definitions_monitor = DefinitionsMonitor::new(&config, workers_tx.clone(), compiler_tx, cron_tx.clone(), runtime_state.clone(), ready_tx);
-    let metrics = Arc::new(MetricsRegistry::new());
+    let metrics = Rc::new(MetricsRegistry::new());
+    let definitions_monitor = DefinitionsMonitor::new(&config, workers_tx.clone(), compiler_tx, cron_tx.clone(), runtime_state.clone(), metrics.clone(), ready_tx);
 
     let (introspection_enabled, introspection_port) = config.introspection
         .map(|v| (v.enabled, v.port))
@@ -279,7 +279,7 @@ pub(crate) fn run_management_task(
             },
             async {
                 if introspection_enabled {
-                    run_introspection_server(metrics.clone(), WorkersController::new(any_worker_tx, workers_tx), SendWrapper::new(runtime_state.clone()), introspection_port, shutdown).await;
+                    run_introspection_server(SendWrapper::new(metrics.clone()), WorkersController::new(any_worker_tx, workers_tx), SendWrapper::new(runtime_state.clone()), introspection_port, shutdown).await;
                 }
             },
         )

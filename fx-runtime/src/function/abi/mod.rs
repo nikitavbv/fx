@@ -1024,60 +1024,65 @@ pub(super) fn fx_metrics_counter_register_handler(mut caller: wasmtime::Caller<'
         Err(_) => return MetricsCounterRegisterResultCode::FailedToReadRequest as u64,
     };
 
-    let context = caller.as_context();
-    let view = memory.view(&context);
+    let metric_key = {
+        let context = caller.as_context();
+        let view = memory.view(&context);
 
-    let mut request = match view.slice(req_ptr, req_len) {
-        Ok(v) => v,
-        Err(_) => return MetricsCounterRegisterResultCode::FailedToReadRequest as u64,
-    };
+        let mut request = match view.slice(req_ptr, req_len) {
+            Ok(v) => v,
+            Err(_) => return MetricsCounterRegisterResultCode::FailedToReadRequest as u64,
+        };
 
-    let request_reader = match capnp::serialize::read_message_from_flat_slice(&mut request, capnp::message::ReaderOptions::default()) {
-        Ok(v) => v,
-        Err(_) => return MetricsCounterRegisterResultCode::BadRequest as u64,
-    };
-    let request = match request_reader.get_root::<abi_metrics_capnp::counter_register::Reader>() {
-        Ok(v) => v,
-        Err(_) => return MetricsCounterRegisterResultCode::BadRequest as u64,
-    };
+        if view.slice(result_addr, std::mem::size_of::<MetricsCounterRegisterResult>() as u64).is_err() {
+            return MetricsCounterRegisterResultCode::ResultAddrOutOfMemoryBounds as u64;
+        }
 
-    let metric_key = MetricKey {
-        name: match request.get_name().ok().and_then(|v| v.to_string().ok()) {
-            Some(v) => v,
-            None => return MetricsCounterRegisterResultCode::BadRequest as u64,
-        },
-        labels: {
-            let request_labels = match request.get_labels() {
-                Ok(v) => v,
-                Err(_) => return MetricsCounterRegisterResultCode::BadRequest as u64,
-            };
+        let request_reader = match capnp::serialize::read_message_from_flat_slice(&mut request, capnp::message::ReaderOptions::default()) {
+            Ok(v) => v,
+            Err(_) => return MetricsCounterRegisterResultCode::BadRequest as u64,
+        };
+        let request = match request_reader.get_root::<abi_metrics_capnp::counter_register::Reader>() {
+            Ok(v) => v,
+            Err(_) => return MetricsCounterRegisterResultCode::BadRequest as u64,
+        };
 
-            let mut labels = Vec::with_capacity(request_labels.len() as usize);
-            for label in request_labels.into_iter() {
-                let name = match label.get_name().ok().and_then(|v| v.to_string().ok()) {
-                    Some(v) => v,
-                    None => return MetricsCounterRegisterResultCode::BadRequest as u64,
-                };
-                let value = match label.get_value().ok().and_then(|v| v.to_string().ok()) {
-                    Some(v) => v,
-                    None => return MetricsCounterRegisterResultCode::BadRequest as u64,
+        MetricKey {
+            name: match request.get_name().ok().and_then(|v| v.to_string().ok()) {
+                Some(v) => v,
+                None => return MetricsCounterRegisterResultCode::BadRequest as u64,
+            },
+            labels: {
+                let request_labels = match request.get_labels() {
+                    Ok(v) => v,
+                    Err(_) => return MetricsCounterRegisterResultCode::BadRequest as u64,
                 };
 
-                labels.push((name, value));
-            }
+                let mut labels = Vec::with_capacity(request_labels.len() as usize);
+                for label in request_labels.into_iter() {
+                    let name = match label.get_name().ok().and_then(|v| v.to_string().ok()) {
+                        Some(v) => v,
+                        None => return MetricsCounterRegisterResultCode::BadRequest as u64,
+                    };
+                    let value = match label.get_value().ok().and_then(|v| v.to_string().ok()) {
+                        Some(v) => v,
+                        None => return MetricsCounterRegisterResultCode::BadRequest as u64,
+                    };
 
-            labels.sort();
+                    labels.push((name, value));
+                }
 
-            labels
-        },
+                labels.sort();
+
+                labels
+            },
+        }
     };
 
-    let counter_id = caller.data_mut().metrics.counter_register(metric_key);
-
-    let memory = match function_memory::FunctionMemory::from_caller(&mut caller) {
+    let counter_id = match caller.data_mut().metrics.counter_register(metric_key) {
         Ok(v) => v,
-        Err(_) => return AbiOperationResultCode::FailedToAccessMemory as u64,
+        Err(MemoryLimitExceeded) => return MetricsCounterRegisterResultCode::MemoryLimitExceeded as u64,
     };
+
     let mut context = caller.as_context_mut();
     let mut view = memory.view_mut(&mut context);
     (match view.write_struct(

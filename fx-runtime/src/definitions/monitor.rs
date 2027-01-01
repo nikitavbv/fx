@@ -3,6 +3,7 @@ use {
         cell::RefCell,
         collections::{HashMap, HashSet},
         path::{Path, PathBuf},
+        rc::Rc,
         str::FromStr,
         time::Duration,
     },
@@ -24,6 +25,7 @@ use {
             triggers::{FunctionHttpListener, CronTrigger},
             bindings::{SqlBindingConfig, SqlBindingConfigLocation, BlobBindingConfig, KvBindingConfig, FunctionBindingConfig},
         },
+        effects::metrics::{DEFAULT_MAX_FUNCTION_METRICS_BYTES, MetricsRegistry},
         function::{FunctionId, FunctionDeploymentId},
     },
 };
@@ -36,6 +38,7 @@ pub(crate) struct DefinitionsMonitor {
     compiler_tx: flume::Sender<CompilerMessage>,
     cron_tx: flume::Sender<CronMessage>,
     runtime_state: RuntimeState,
+    metrics: Rc<MetricsRegistry>,
     ready_tx: tokio::sync::watch::Sender<bool>,
 
     // DefinitionsMonitor requests FunctionDeployment creation and assigns IDs to them.
@@ -50,6 +53,7 @@ impl DefinitionsMonitor {
         compiler_tx: flume::Sender<CompilerMessage>,
         cron_tx: flume::Sender<CronMessage>,
         runtime_state: RuntimeState,
+        metrics: Rc<MetricsRegistry>,
         ready_tx: tokio::sync::watch::Sender<bool>,
     ) -> Self {
         Self {
@@ -59,6 +63,7 @@ impl DefinitionsMonitor {
             compiler_tx,
             cron_tx,
             runtime_state,
+            metrics,
             ready_tx,
             deployment_id_counter: RefCell::new(0),
             deployed_state: RefCell::new(HashMap::new()),
@@ -312,8 +317,17 @@ impl DefinitionsMonitor {
         };
 
         let limit_memory_bytes = config.limits.as_ref().and_then(|v| v.memory_bytes);
+        let limit_metrics_memory_bytes = config.limits.as_ref()
+            .and_then(|v| v.metrics_memory_bytes)
+            .unwrap_or_else(|| {
+                limit_memory_bytes
+                    .map(|v| v.min(DEFAULT_MAX_FUNCTION_METRICS_BYTES))
+                    .unwrap_or(DEFAULT_MAX_FUNCTION_METRICS_BYTES)
+            });
         let network = NetworkPolicy::from_config(config.network.as_ref())
             .map_err(|_| ApplyConfigError::InvalidNetworkConfig)?;
+
+        self.metrics.set_function_limit(function_id.clone(), limit_metrics_memory_bytes);
 
         let http_listeners = config.triggers.iter()
             .flat_map(|v| v.http.iter())

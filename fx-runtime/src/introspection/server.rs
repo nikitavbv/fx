@@ -1,5 +1,5 @@
 use {
-    std::sync::Arc,
+    std::{rc::Rc, sync::Arc},
     chrono::{DateTime, Duration, Utc},
     tracing::{error, warn},
     serde::Deserialize,
@@ -22,7 +22,7 @@ struct IntrospectionWorkersController {
 }
 
 pub(crate) async fn run_introspection_server(
-    metrics: Arc<MetricsRegistry>,
+    metrics: SendWrapper<Rc<MetricsRegistry>>,
     workers_controller: WorkersController,
     runtime_state: SendWrapper<RuntimeState>,
     port: u16,
@@ -74,7 +74,7 @@ async fn introspection_home() -> Response {
     })
 }
 
-async fn introspection_metrics(Extension(metrics): Extension<Arc<MetricsRegistry>>) -> String {
+async fn introspection_metrics(Extension(metrics): Extension<SendWrapper<Rc<MetricsRegistry>>>) -> String {
     metrics.encode()
 }
 

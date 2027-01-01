@@ -1,8 +1,14 @@
 use {
-    std::{collections::HashMap, sync::RwLock},
+    std::{collections::HashMap, rc::Rc, sync::RwLock},
+    send_wrapper::SendWrapper,
     thiserror::Error,
-    crate::function::FunctionId,
+    crate::function::{
+        FunctionId,
+        memory_budget::{EstimateMemoryUsage, MemoryBudget, MemoryBudgeted, MemoryLimitExceeded},
+    },
 };
+
+pub(crate) const DEFAULT_MAX_FUNCTION_METRICS_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Eq, PartialEq, Hash, Clone)]
 pub(crate) struct MetricKey {
@@ -44,32 +50,39 @@ impl MetricId {
 }
 
 pub(crate) struct FunctionMetricsState {
-    metrics_series: Vec<MetricKey>,
-    metric_key_to_ids: HashMap<MetricKey, MetricId>,
+    memory_budget: MemoryBudget,
+    metrics_series: SendWrapper<Vec<MemoryBudgeted<Rc<MetricKey>>>>,
+    metric_key_to_ids: SendWrapper<HashMap<Rc<MetricKey>, MetricId>>,
     metrics_counter_delta: HashMap<MetricId, u64>,
     gauges_updates: HashMap<MetricId, i64>, // value is up-to-date gauge value
 }
 
 impl FunctionMetricsState {
-    pub fn new() -> Self {
+    pub fn new(memory_budget: MemoryBudget) -> Self {
         Self {
-            metrics_series: Vec::new(),
-            metric_key_to_ids: HashMap::new(),
+            memory_budget,
+            metrics_series: SendWrapper::new(Vec::new()),
+            metric_key_to_ids: SendWrapper::new(HashMap::new()),
             metrics_counter_delta: HashMap::new(),
             gauges_updates: HashMap::new(),
         }
     }
 
-    pub(crate) fn counter_register(&mut self, key: MetricKey) -> MetricId {
-        *self.metric_key_to_ids.entry(key.clone()).or_insert_with(|| {
-            let index = self.metrics_series.len() as u64;
-            self.metrics_series.push(key);
-            MetricId::new(index)
-        })
+    pub(crate) fn counter_register(&mut self, key: MetricKey) -> Result<MetricId, MemoryLimitExceeded> {
+        if let Some(&id) = self.metric_key_to_ids.get(&key) {
+            return Ok(id);
+        }
+
+        let key = Rc::new(key);
+        let budgeted = self.memory_budget.try_wrap(key.clone())?;
+        let id = MetricId::new(self.metrics_series.len() as u64);
+        self.metrics_series.push(budgeted);
+        self.metric_key_to_ids.insert(key, id);
+        Ok(id)
     }
 
     fn metric_key(&self, metric_id: MetricId) -> Option<&MetricKey> {
-        usize::try_from(metric_id.id).ok().and_then(|id| self.metrics_series.get(id))
+        usize::try_from(metric_id.id).ok().and_then(|id| self.metrics_series.get(id)).map(|key| key.as_ref())
     }
 
     pub(crate) fn counter_increment(&mut self, key: MetricId, delta: u64) {
@@ -105,11 +118,55 @@ impl FunctionMetricsState {
     }
 }
 
+struct FunctionMetricsEntry {
+    delta: FunctionMetricsDelta,
+    used_bytes: usize,
+    limit_bytes: usize,
+}
+
+impl FunctionMetricsEntry {
+    fn new(limit_bytes: usize) -> Self {
+        Self {
+            delta: FunctionMetricsDelta::empty(),
+            used_bytes: 0,
+            limit_bytes,
+        }
+    }
+
+    fn append(&mut self, other: FunctionMetricsDelta) {
+        for (metric_key, delta) in other.counters_delta {
+            if let Some(counter) = self.delta.counters_delta.get_mut(&metric_key) {
+                *counter = counter.saturating_add(delta);
+                continue;
+            }
+            let key_bytes = metric_key.estimated_memory_bytes();
+            if self.used_bytes.saturating_add(key_bytes) > self.limit_bytes {
+                continue;
+            }
+            self.used_bytes = self.used_bytes.saturating_add(key_bytes);
+            self.delta.counters_delta.insert(metric_key, delta);
+        }
+
+        for (metric_key, value) in other.gauges_updates {
+            if let Some(gauge) = self.delta.gauges_updates.get_mut(&metric_key) {
+                *gauge = value;
+                continue;
+            }
+            let key_bytes = metric_key.estimated_memory_bytes();
+            if self.used_bytes.saturating_add(key_bytes) > self.limit_bytes {
+                continue;
+            }
+            self.used_bytes = self.used_bytes.saturating_add(key_bytes);
+            self.delta.gauges_updates.insert(metric_key, value);
+        }
+    }
+}
+
 pub(crate) struct MetricsRegistry {
     runtime_counters: RwLock<HashMap<MetricKey, u64>>,
     runtime_counters_float: RwLock<HashMap<MetricKey, f64>>,
     runtime_gauges: RwLock<HashMap<MetricKey, i64>>,
-    function_metrics: RwLock<HashMap<FunctionId, FunctionMetricsDelta>>,
+    function_metrics: RwLock<HashMap<FunctionId, FunctionMetricsEntry>>,
 }
 
 #[derive(Debug, Error)]
@@ -128,12 +185,20 @@ impl MetricsRegistry {
         }
     }
 
+    pub fn set_function_limit(&self, function_id: FunctionId, limit_bytes: usize) {
+        let mut all_metrics = self.function_metrics.write().unwrap();
+        all_metrics
+            .entry(function_id)
+            .and_modify(|entry| entry.limit_bytes = limit_bytes)
+            .or_insert_with(|| FunctionMetricsEntry::new(limit_bytes));
+    }
+
     pub fn update(&self, function_metrics: HashMap<FunctionId, FunctionMetricsDelta>) {
         let mut all_metrics = self.function_metrics.write().unwrap();
 
         for (function_id, metrics) in function_metrics {
             all_metrics.entry(function_id)
-                .or_insert_with(|| FunctionMetricsDelta::empty())
+                .or_insert_with(|| FunctionMetricsEntry::new(DEFAULT_MAX_FUNCTION_METRICS_BYTES))
                 .append(metrics);
         }
     }
@@ -210,7 +275,7 @@ impl MetricsRegistry {
             for (function_id, function_metrics) in all_metrics.iter() {
                 let function_id = sanitize_metric_name(function_id.as_str());
 
-                for (counter_key, counter_value) in function_metrics.counters_delta.iter() {
+                for (counter_key, counter_value) in function_metrics.delta.counters_delta.iter() {
                     let metric_name = {
                         let mut metric_name = String::new();
                         metric_name.push_str("function_");

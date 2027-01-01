@@ -672,6 +672,8 @@ pub mod function_instance_state_new {
                 .build_http_client()
                 .map_err(|_| InitError::InternalRuntimeAssertionError)?;
 
+            let metrics = FunctionMetricsState::new(memory_budget.clone());
+
             Ok(Self {
                 limits,
                 memory_budget,
@@ -692,7 +694,7 @@ pub mod function_instance_state_new {
                 bindings,
 
                 http_client,
-                metrics: FunctionMetricsState::new(),
+                metrics,
             })
         }
     }
