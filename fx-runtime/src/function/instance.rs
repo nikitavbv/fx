@@ -74,6 +74,7 @@ impl FunctionInstance {
         store.epoch_deadline_callback(|mut store_ctx| {
             let data = store_ctx.data_mut();
             data.preempted = true;
+            let nested = data.active_cpu_permit.borrow().as_ref().is_some_and(|permit| permit.is_nested());
             if let Some(permit) = data.active_cpu_permit.borrow_mut().take() {
                 permit.release_preempted();
             }
@@ -81,6 +82,10 @@ impl FunctionInstance {
             let tenant_id = data.tenant_id.clone();
             let active_cpu_permit = data.active_cpu_permit.clone();
             Ok(wasmtime::UpdateDeadline::YieldCustom(SCHEDULING_YIELD_INTERVALS, async move {
+                if nested {
+                    tokio::time::sleep(Duration::ZERO).await;
+                    tokio::task::yield_now().await;
+                }
                 let permit = cpu_scheduler.acquire(&tenant_id).await;
                 *active_cpu_permit.borrow_mut() = Some(permit);
             }.boxed()))

@@ -37,14 +37,22 @@ pub(crate) struct CpuPermit {
     tenant_id: String,
     started_at: Option<Instant>,
     active: bool,
+    nested: bool,
 }
 
 impl CpuPermit {
+    pub(crate) fn is_nested(&self) -> bool {
+        self.nested
+    }
+
     pub(crate) fn release_preempted(mut self) {
         if !self.active {
             return;
         }
         self.active = false;
+        if self.nested {
+            return;
+        }
         let elapsed_ns = self.elapsed_ns();
         self.scheduler.release(&self.tenant_id, elapsed_ns, true);
     }
@@ -58,7 +66,7 @@ impl CpuPermit {
 
 impl Drop for CpuPermit {
     fn drop(&mut self) {
-        if !self.active {
+        if !self.active || self.nested {
             return;
         }
         let elapsed_ns = self.elapsed_ns();
@@ -84,6 +92,15 @@ impl CpuScheduler {
     pub(crate) async fn acquire(&self, tenant_id: &str) -> CpuPermit {
         let (rx, schedule_dispatch) = {
             let mut state = self.state.borrow_mut();
+            if state.running {
+                return CpuPermit {
+                    scheduler: self.clone(),
+                    tenant_id: tenant_id.to_owned(),
+                    started_at: None,
+                    active: true,
+                    nested: true,
+                };
+            }
             if !state.running && !state.io_turn_pending && !state.has_higher_priority_waiter(tenant_id) {
                 let caller_vruntime = state.tenant_entry(tenant_id).vruntime_ns;
                 state.advance_min_vruntime(caller_vruntime);
@@ -95,6 +112,7 @@ impl CpuScheduler {
                     tenant_id: tenant_id.to_owned(),
                     started_at: Some(Instant::now()),
                     active: true,
+                    nested: false,
                 };
             }
 
@@ -125,6 +143,7 @@ impl CpuScheduler {
                 tenant_id: tenant_id.to_owned(),
                 started_at: None,
                 active: false,
+                nested: false,
             },
         }
     }
@@ -224,6 +243,7 @@ impl CpuScheduler {
                 tenant_id,
                 started_at: None,
                 active: true,
+                nested: false,
             };
 
             match tx.send(permit) {
