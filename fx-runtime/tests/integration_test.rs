@@ -3135,8 +3135,8 @@ async fn init_fx_server() -> TestClient {
                             path: "/tmp/fx/blob".parse().unwrap(),
                         }),
                         kv: Some(KvConfig {
-                            max_memory_bytes_per_namespace: Some(1024 * 1024),
-                            max_memory_bytes_per_tenant: Some(2 * 1024 * 1024),
+                            max_memory_bytes_per_namespace: Some(3 * 1024 * 1024),
+                            max_memory_bytes_per_tenant: Some(6 * 1024 * 1024),
                         }),
                         management: Some(ManagementConfig {
                             function_invocations_log_enabled: Some(true),

@@ -853,24 +853,24 @@ async fn kv_memory_limits() -> &'static str {
     let ns_b = kv::Kv::new("ns-b");
     let ns_c = kv::Kv::new("ns-c");
 
-    ns_a.set("k1", vec![b'a'; 600 * 1024]).await.unwrap();
-    assert!(matches!(ns_a.set("k2", vec![b'a'; 600 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
+    ns_a.set("k1", vec![b'a'; 1800 * 1024]).await.unwrap();
+    assert!(matches!(ns_a.set("k2", vec![b'a'; 1800 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
 
-    ns_a.set("k1", vec![b'a'; 600 * 1024]).await.unwrap();
+    ns_a.set("k1", vec![b'a'; 1800 * 1024]).await.unwrap();
 
-    ns_a.delex_ifeq("k1", vec![b'a'; 600 * 1024]).await;
-    ns_a.set("k2", vec![b'a'; 600 * 1024]).await.unwrap();
+    ns_a.delex_ifeq("k1", vec![b'a'; 1800 * 1024]).await;
+    ns_a.set("k2", vec![b'a'; 1800 * 1024]).await.unwrap();
 
-    ns_b.set("b1", vec![b'a'; 800 * 1024]).await.unwrap();
-    assert!(matches!(ns_c.set("c1", vec![b'a'; 800 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
+    ns_b.set("b1", vec![b'a'; 2400 * 1024]).await.unwrap();
+    assert!(matches!(ns_c.set("c1", vec![b'a'; 2400 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
 
-    ns_a.set_nx_px("k2", vec![b'a'; 600 * 1024], false, Some(Duration::from_millis(50))).await.unwrap();
-    assert!(matches!(ns_c.set("c1", vec![b'a'; 800 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
+    ns_a.set_nx_px("k2", vec![b'a'; 1800 * 1024], false, Some(Duration::from_millis(50))).await.unwrap();
+    assert!(matches!(ns_c.set("c1", vec![b'a'; 2400 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
     sleep(Duration::from_millis(200)).await.unwrap();
-    ns_c.set("c1", vec![b'a'; 800 * 1024]).await.unwrap();
+    ns_c.set("c1", vec![b'a'; 2400 * 1024]).await.unwrap();
 
-    ns_a.set("k3", vec![b'a'; 400 * 1024]).await.unwrap();
-    assert!(matches!(ns_a.set("k4", vec![b'a'; 100 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
+    ns_a.set("k3", vec![b'a'; 1200 * 1024]).await.unwrap();
+    assert!(matches!(ns_a.set("k4", vec![b'a'; 300 * 1024]).await, Err(KvSetError::MemoryLimitExceeded)));
 
     "ok.\n"
 }
