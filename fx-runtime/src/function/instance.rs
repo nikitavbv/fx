@@ -13,7 +13,7 @@ use {
             logs::LogMessageEvent,
             metrics::FunctionMetricsState,
         },
-        tasks::{sql::SqlController, worker::LocalWorkerController, kv::KvMessage, blob::BlobMessage, management::ManagementMessage},
+        tasks::{sql::SqlController, worker::{LocalWorkerController, CpuScheduler, CpuPermit}, kv::KvMessage, blob::BlobMessage, management::ManagementMessage},
         definitions::{
             bindings::{SqlBindingConfig, BlobBindingConfig, FunctionBindingConfig, KvBindingConfig},
             network::NetworkPolicy,
@@ -32,7 +32,7 @@ use {
     self::store_lock::StoreLockAcquireError,
 };
 
-const SCHEDULING_YIELD_INTERVALS: u64 = 10; // yield every 10ms
+const SCHEDULING_YIELD_INTERVALS: u64 = 5;
 
 pub(crate) struct FunctionInstance {
     // lifecycle flags:
@@ -72,14 +72,24 @@ impl FunctionInstance {
         ).map_err(FunctionInstanceInitError::from)?);
         store.limiter(|state| &mut state.limits);
         store.epoch_deadline_callback(|mut store_ctx| {
-            store_ctx.data_mut().preempted = true;
-            Ok(wasmtime::UpdateDeadline::YieldCustom(SCHEDULING_YIELD_INTERVALS, async {
-                tokio::time::sleep(std::time::Duration::ZERO).await;
-                tokio::task::yield_now().await;
+            let data = store_ctx.data_mut();
+            data.preempted = true;
+            if let Some(permit) = data.active_cpu_permit.borrow_mut().take() {
+                permit.release_preempted();
+            }
+            let cpu_scheduler = data.runtime_services.cpu_scheduler.clone();
+            let tenant_id = data.tenant_id.clone();
+            let active_cpu_permit = data.active_cpu_permit.clone();
+            Ok(wasmtime::UpdateDeadline::YieldCustom(SCHEDULING_YIELD_INTERVALS, async move {
+                let permit = cpu_scheduler.acquire(&tenant_id).await;
+                *active_cpu_permit.borrow_mut() = Some(permit);
             }.boxed()))
         });
 
-        let instance = instance_template.instantiate_async(&mut store).await
+        let instance = {
+            let _cpu_guard = prepare_wasm_call(&mut store).await;
+            instance_template.instantiate_async(&mut store).await
+        }
             .map_err(|err| {
                 error!("failed to instantiate instance template: {err:?}");
                 FunctionInstanceInitError::UnknownError
@@ -141,16 +151,19 @@ impl FunctionInstance {
 
     pub(crate) async fn http_body_drop(&self, resource_id: &FunctionStreamResourceId) -> Result<(), WasmFunctionCallError> {
         let mut store = self.store.lock().await;
+        let _cpu_guard = prepare_wasm_call(&mut store).await;
         self.fn_http_body_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(|err| self.handle_call_error(err))
     }
 
     pub(crate) async fn bytes_drop(&self, resource_id: &FunctionResourceId) -> Result<(), WasmFunctionCallError> {
         let mut store = self.store.lock().await;
+        let _cpu_guard = prepare_wasm_call(&mut store).await;
         self.fn_bytes_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(|err| self.handle_call_error(err))
     }
 
     pub(crate) async fn function_response_drop(&self, resource_id: &FunctionResourceId) -> Result<(), WasmFunctionCallError> {
         let mut store = self.store.lock().await;
+        let _cpu_guard = prepare_wasm_call(&mut store).await;
         self.fn_function_response_drop.call_async(store.as_context_mut(), resource_id.as_u64()).await.map_err(|err| self.handle_call_error(err))
     }
 }
@@ -249,8 +262,11 @@ pub(crate) mod http_body_frame_poll {
             store.data_mut().preempted = false;
             store.data_mut().current_request_id = request_id;
 
-            started.set(true);
-            let async_operation_addr = self.fn_http_body_frame_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
+            let async_operation_addr = {
+                let _cpu_guard = prepare_wasm_call(&mut store).await;
+                started.set(true);
+                self.fn_http_body_frame_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
+            }
                 .map_err(|err| self.handle_call_error(err));
             let async_operation_addr = match async_operation_addr {
                 Ok(v) => v,
@@ -344,6 +360,7 @@ pub(crate) mod invoke_http_trigger {
                         return Err(InvokeError::Busy);
                     },
                 };
+                let _cpu_guard = prepare_wasm_call(&mut store).await;
                 let resource_id = {
                     let data = store.data_mut();
                     let body_key = match body {
@@ -362,12 +379,12 @@ pub(crate) mod invoke_http_trigger {
                         }
                     }
                 };
-                store.set_epoch_deadline(SCHEDULING_YIELD_INTERVALS);
                 started.set(true);
                 let result = instance.fn_handler.call_async(store.as_context_mut(), (&resource_id).into()).await
                     .map_err(|err| instance.handle_call_error(err))
                     .map_err(InvokeError::from)
                     .map(|v| FunctionResourceId::new(v as u64));
+                drop(_cpu_guard);
                 drop(store);
 
                 if cancelled.get() && let Ok(response_resource_id) = &result {
@@ -410,7 +427,10 @@ pub(crate) mod background_task_poll {
             store.data_mut().waker = Some(waker);
             store.data_mut().preempted = false;
             store.data_mut().current_request_id = None;
-            let result = self.fn_background_task_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
+            let result = {
+                let _cpu_guard = prepare_wasm_call(&mut store).await;
+                self.fn_background_task_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
+            }
                 .map_err(|err| self.handle_call_error(err))
                 .map_err(BackgroundTaskPollError::from)
                 .and_then(|v| match v {
@@ -495,8 +515,11 @@ pub(crate) mod function_response_poll {
                 data.current_request_id = request_id;
             }
 
-            started.set(true);
-            let result = self.fn_function_response_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
+            let result = {
+                let _cpu_guard = prepare_wasm_call(&mut store).await;
+                started.set(true);
+                self.fn_function_response_poll.call_async(store.as_context_mut(), resource_id.as_u64()).await
+            }
                 .map_err(|err| self.handle_call_error(err))
                 .map_err(FunctionResponsePollError::from);
 
@@ -529,7 +552,10 @@ pub(crate) mod function_response_poll {
                         .map_err(|_| FunctionResponsePollError::AbiError)
                         .and_then(parse_response);
 
-                    self.fn_bytes_drop.call_async(store.as_context_mut(), result.response_bytes_resource_id).await
+                    {
+                        let _cpu_guard = prepare_wasm_call(&mut store).await;
+                        self.fn_bytes_drop.call_async(store.as_context_mut(), result.response_bytes_resource_id).await
+                    }
                         .map_err(|err| self.handle_call_error(err))?;
 
                     let (body, status, headers) = parsed?;
@@ -623,6 +649,7 @@ pub(crate) struct FunctionInstanceState {
 
     pub(crate) waker: Option<Waker>,
     pub(crate) preempted: bool,
+    pub(crate) active_cpu_permit: SendWrapper<Rc<RefCell<Option<CpuPermit>>>>,
     pub(crate) runtime_services: RuntimeServices,
 
     pub(crate) function_id: FunctionId,
@@ -682,6 +709,7 @@ pub mod function_instance_state_new {
 
                 waker: None,
                 preempted: false,
+                active_cpu_permit: SendWrapper::new(Rc::new(RefCell::new(None))),
                 runtime_services,
 
                 function_id,
@@ -703,6 +731,7 @@ pub mod function_instance_state_new {
 #[derive(Clone)]
 pub(crate) struct RuntimeServices {
     pub(crate) local_worker: LocalWorkerController,
+    pub(crate) cpu_scheduler: CpuScheduler,
     pub(crate) logger: flume::Sender<LogMessageEvent>,
     pub(crate) sql: SqlController,
     pub(crate) kv: flume::Sender<KvMessage>,
@@ -713,6 +742,7 @@ pub(crate) struct RuntimeServices {
 impl RuntimeServices {
     pub fn new(
         local_worker: LocalWorkerController,
+        cpu_scheduler: CpuScheduler,
         logger: flume::Sender<LogMessageEvent>,
         sql: SqlController,
         kv: flume::Sender<KvMessage>,
@@ -721,6 +751,7 @@ impl RuntimeServices {
     ) -> Self {
         Self {
             local_worker,
+            cpu_scheduler,
             logger,
             sql,
             kv,
@@ -905,4 +936,29 @@ impl<T: 'static> Drop for UncancellableWasmCall<T> {
             });
         }
     }
+}
+
+struct ActivePermitGuard {
+    slot: SendWrapper<Rc<RefCell<Option<CpuPermit>>>>,
+}
+
+impl Drop for ActivePermitGuard {
+    fn drop(&mut self) {
+        self.slot.borrow_mut().take();
+    }
+}
+
+async fn prepare_wasm_call(store: &mut wasmtime::Store<FunctionInstanceState>) -> ActivePermitGuard {
+    let (cpu_scheduler, tenant_id, active_cpu_permit) = {
+        let data = store.data();
+        (
+            data.runtime_services.cpu_scheduler.clone(),
+            data.tenant_id.clone(),
+            data.active_cpu_permit.clone(),
+        )
+    };
+    let permit = cpu_scheduler.acquire(&tenant_id).await;
+    *active_cpu_permit.borrow_mut() = Some(permit);
+    store.set_epoch_deadline(SCHEDULING_YIELD_INTERVALS);
+    ActivePermitGuard { slot: active_cpu_permit }
 }

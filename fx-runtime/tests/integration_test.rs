@@ -3110,6 +3110,119 @@ async fn kv_memory_limits_per_namespace_and_per_tenant() {
     assert_eq!("ok.", res.text().await.unwrap());
 }
 
+#[tokio::test]
+async fn cpu_tenant_fairness() {
+    let base_dir = std::path::Path::new("/tmp/fx/cpu-tenant-fairness");
+    let sql_dir = base_dir.join("sql");
+    let _ = fs::remove_dir_all(base_dir);
+    fs::create_dir_all(&sql_dir).unwrap();
+
+    let server = FxServer::new(ServerConfig {
+        config_path: Some(base_dir.join("fx.yaml")),
+        server: HttpServerConfig {
+            port: ServerPort { value: 8104 },
+            ..Default::default()
+        },
+        workers: Some(1),
+        functions_dir: "functions".to_owned(),
+        cron_data_path: None,
+        sql: Some(SqlConfig {
+            path: sql_dir,
+            ..Default::default()
+        }),
+        blob: None,
+        kv: None,
+        management: None,
+        logger: None,
+        introspection: Some(IntrospectionConfig { enabled: false, port: 9024 }),
+    }).start().unwrap();
+
+    let wasm = fs::read("../target/wasm32-unknown-unknown/release/fx_test_app.wasm").unwrap();
+
+    for i in 0..4 {
+        let name = format!("attacker-{i}");
+        let host = format!("{name}.fx.local");
+        server.deploy_function(
+            FunctionId::new(name.clone()),
+            FunctionConfig::new(base_dir.join(format!("functions/{name}.fx.yaml")))
+                .with_tenant_id("attacker".to_owned())
+                .with_code_inline(wasm.clone())
+                .with_trigger_http(Some(host)),
+        ).await.unwrap();
+    }
+
+    server.deploy_function(
+        FunctionId::new("victim"),
+        FunctionConfig::new(base_dir.join("functions/victim.fx.yaml"))
+            .with_tenant_id("victim".to_owned())
+            .with_code_inline(wasm)
+            .with_trigger_http(Some("victim.fx.local".to_owned()))
+            .with_binding_sql("app".to_owned(), "victim-db".to_owned()),
+    ).await.unwrap();
+
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build().unwrap();
+    let warmup = client.get("http://127.0.0.1:8104/test/sql/quick").header("Host", "victim.fx.local").send().await.unwrap();
+    assert_eq!(200, warmup.status().as_u16());
+
+    let attacker_tasks: Vec<_> = (0..4)
+        .map(|i| {
+            let host = format!("attacker-{i}.fx.local");
+            tokio::spawn(async move {
+                let _ = reqwest::Client::new()
+                    .get("http://127.0.0.1:8104/test/limits/cpu-preemption")
+                    .header("Host", host)
+                    .send()
+                    .await;
+            })
+        })
+        .collect();
+    sleep(Duration::from_millis(50)).await;
+
+    for i in 0..10 {
+        let (path, expected) = if i % 2 == 0 {
+            ("/", "hello fx!")
+        } else {
+            ("/test/sql/quick", "ok.\n")
+        };
+        let started = Instant::now();
+        let res = client
+            .get(format!("http://127.0.0.1:8104{path}"))
+            .header("Host", "victim.fx.local")
+            .send()
+            .await
+            .unwrap_or_else(|err| panic!("victim request {i} ({path}) failed: {err:?}"));
+        let elapsed = started.elapsed();
+        assert_eq!(200, res.status().as_u16(), "victim request {i} ({path}) returned {}", res.status());
+        assert_eq!(expected, res.text().await.unwrap());
+        assert!(elapsed < Duration::from_millis(100), "victim request {i} ({path}) was starved by attacker tenant: took {elapsed:?}");
+    }
+
+    let (fast_a, fast_b) = join!(
+        async {
+            let started = Instant::now();
+            let res = client.get("http://127.0.0.1:8104/").header("Host", "victim.fx.local").send().await.unwrap();
+            (res.status().as_u16(), res.text().await.unwrap(), started.elapsed())
+        },
+        async {
+            let started = Instant::now();
+            let res = client.get("http://127.0.0.1:8104/test/sql/quick").header("Host", "victim.fx.local").send().await.unwrap();
+            (res.status().as_u16(), res.text().await.unwrap(), started.elapsed())
+        },
+    );
+    assert_eq!(200, fast_a.0);
+    assert_eq!("hello fx!", fast_a.1);
+    assert!(fast_a.2 < Duration::from_millis(100), "concurrent victim / starved: took {:?}", fast_a.2);
+    assert_eq!(200, fast_b.0);
+    assert_eq!("ok.\n", fast_b.1);
+    assert!(fast_b.2 < Duration::from_millis(100), "concurrent victim /test/sql/quick starved: took {:?}", fast_b.2);
+
+    assert!(attacker_tasks.iter().any(|t| !t.is_finished()), "expected attacker cpu tasks to still be running during victim probes");
+
+    for task in attacker_tasks {
+        task.abort();
+    }
+}
+
 fn parse_resource_metric(metrics: &str, function_id: &str, resource_type: &str) -> Option<u64> {
     let function_label = format!("function_id=\"{function_id}\"");
     let resource_label = format!("resource_type=\"{resource_type}\"");

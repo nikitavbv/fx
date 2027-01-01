@@ -19,7 +19,7 @@ use {
         function::{FunctionDeploymentId, FunctionId, deployment::{FunctionDeployment, DeploymentInitError}, instance::{RuntimeServices, InstanceBindings}},
         triggers::http::HttpHandler,
     },
-    super::{WorkerMessage, WorkerLocalMessage, LocalWorkerController, messages::{FunctionInvokeError, FunctionDeployMessage}},
+    super::{WorkerMessage, WorkerLocalMessage, LocalWorkerController, CpuScheduler, messages::{FunctionInvokeError, FunctionDeployMessage}},
     self::worker_handle_metrics_flush::worker_handle_metrics_flush,
 };
 
@@ -43,6 +43,7 @@ pub(crate) struct WorkerConfig {
 #[derive(Clone)]
 struct WorkerWorld {
     wasmtime: Rc<wasmtime::Engine>,
+    cpu_scheduler: CpuScheduler,
     function_deployments: Rc<RefCell<HashMap<FunctionDeploymentId, Rc<FunctionDeployment>>>>,
     functions: Rc<RefCell<HashMap<FunctionId, FunctionDeploymentId>>>,
     http_hosts: Rc<RefCell<HashMap<String, FunctionId>>>,
@@ -97,6 +98,7 @@ pub(crate) fn run_worker_task(worker: WorkerConfig, wasmtime: wasmtime::Engine) 
     // setup wasm runtime:
     let world = WorkerWorld {
         wasmtime: Rc::new(wasmtime),
+        cpu_scheduler: CpuScheduler::new(),
         function_deployments: Rc::new(RefCell::new(HashMap::new())),
         functions: Rc::new(RefCell::new(HashMap::new())),
         http_hosts: Rc::new(RefCell::new(HashMap::new())),
@@ -256,6 +258,7 @@ async fn worker_handle_message(
                 world.wasmtime.clone(),
                 RuntimeServices::new(
                     local_controller.clone(),
+                    world.cpu_scheduler.clone(),
                     worker.logger_tx.clone(),
                     worker.sql_controller.clone(),
                     worker.kv_tx.clone(),
