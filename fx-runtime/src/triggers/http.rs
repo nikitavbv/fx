@@ -13,6 +13,7 @@ use {
             FunctionDeploymentId,
             deployment::{FunctionDeployment, FunctionDeploymentHandleRequestError},
             instance::{FunctionInstance, FunctionFramePollFuture, FunctionFramePollError, FunctionFrame},
+            memory_budget::{MemoryBudget, MemoryBudgeted},
             resource::FunctionStreamResourceId,
         },
         effects::fetch::{FetchTracker, HttpStreamError},
@@ -260,6 +261,12 @@ fn format_pending_fetches(deployment: &FunctionDeployment) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum HttpBodyCollectError {
+    MemoryLimitExceeded,
+    ReadFailed,
+}
+
 pub(crate) struct HttpBody {
     pub(crate) inner: HttpBodyInner,
     buffered_bytes: usize,
@@ -304,6 +311,30 @@ impl HttpBody {
         let mut body = Self::for_stream(futures::stream::once(async { Ok(bytes) }).boxed());
         body.buffered_bytes = len;
         body
+    }
+
+    pub(crate) async fn collect_budgeted(
+        mut body: MemoryBudgeted<Self>,
+        budget: &MemoryBudget,
+    ) -> Result<Bytes, HttpBodyCollectError> {
+        let mut collected: Option<MemoryBudgeted<Vec<u8>>> = None;
+        while let Some(frame) = body.frame().await {
+            body.shrink();
+            let frame = frame.map_err(|_| HttpBodyCollectError::ReadFailed)?;
+            if let Ok(data) = frame.into_data() {
+                let buf = match collected.as_mut() {
+                    Some(buf) => buf,
+                    None => collected.insert(
+                        budget.try_wrap(Vec::new()).map_err(|_| HttpBodyCollectError::MemoryLimitExceeded)?,
+                    ),
+                };
+                buf.try_extend_from_slice(&data).map_err(|_| HttpBodyCollectError::MemoryLimitExceeded)?;
+            }
+        }
+        Ok(match collected {
+            Some(buf) => Bytes::from_owner(buf),
+            None => Bytes::new(),
+        })
     }
 
     pub(crate) fn buffered_bytes(&self) -> usize {

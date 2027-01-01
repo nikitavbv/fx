@@ -8,6 +8,7 @@ use {
     },
     futures::future::BoxFuture,
     hyper::body::Bytes,
+    rusqlite::types::ValueRef,
     send_wrapper::SendWrapper,
     thiserror::Error,
     crate::{
@@ -86,6 +87,15 @@ impl EstimateMemoryUsage for FetchResultFuture {
     }
 }
 
+impl EstimateMemoryUsage for ValueRef<'_> {
+    fn estimated_memory_bytes(&self) -> usize {
+        std::mem::size_of::<Self>().saturating_add(match self {
+            ValueRef::Text(v) | ValueRef::Blob(v) => v.len(),
+            ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) => 0,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct MemoryBudget {
     inner: SendWrapper<Rc<MemoryBudgetInner>>,
@@ -110,19 +120,20 @@ impl MemoryBudget {
         }
     }
 
-    pub(crate) fn try_wrap<T: EstimateMemoryUsage>(&self, value: T) -> Result<MemoryBudgeted<T>, MemoryLimitExceeded> {
-        let bytes = value.estimated_memory_bytes();
+    fn try_reserve_host(&self, delta_bytes: usize) -> Result<(), MemoryLimitExceeded> {
+        let next = self.inner.host_bytes.get().saturating_add(delta_bytes);
         if let Some(limit) = self.inner.limit_bytes
-            && self.inner
-                .wasm_bytes
-                .get()
-                .saturating_add(self.inner.host_bytes.get())
-                .saturating_add(bytes)
-                > limit
+            && self.inner.wasm_bytes.get().saturating_add(next) > limit
         {
             return Err(MemoryLimitExceeded);
         }
-        self.inner.host_bytes.set(self.inner.host_bytes.get().saturating_add(bytes));
+        self.inner.host_bytes.set(next);
+        Ok(())
+    }
+
+    pub(crate) fn try_wrap<T: EstimateMemoryUsage>(&self, value: T) -> Result<MemoryBudgeted<T>, MemoryLimitExceeded> {
+        let bytes = value.estimated_memory_bytes();
+        self.try_reserve_host(bytes)?;
         Ok(MemoryBudgeted {
             value,
             guard: MemoryLimitGuard {
@@ -182,6 +193,52 @@ impl<T: EstimateMemoryUsage> MemoryBudgeted<T> {
             host_bytes.set(host_bytes.get().saturating_sub(self.guard.bytes - new_bytes));
             self.guard.bytes = new_bytes;
         }
+    }
+}
+
+impl MemoryBudgeted<Vec<u8>> {
+    pub(crate) fn try_extend_from_slice(&mut self, slice: &[u8]) -> Result<(), MemoryLimitExceeded> {
+        let new_len = self.value.len().checked_add(slice.len()).ok_or(MemoryLimitExceeded)?;
+        if new_len > self.value.capacity() {
+            let max_capacity = self.guard.budget.inner.limit_bytes.map(|limit| {
+                let used_other = self
+                    .guard
+                    .budget
+                    .inner
+                    .wasm_bytes
+                    .get()
+                    .saturating_add(self.guard.budget.inner.host_bytes.get())
+                    .saturating_sub(self.guard.bytes);
+                limit
+                    .saturating_sub(used_other)
+                    .saturating_sub(std::mem::size_of::<Vec<u8>>())
+            });
+            if let Some(max_cap) = max_capacity
+                && new_len > max_cap
+            {
+                return Err(MemoryLimitExceeded);
+            }
+
+            let target_cap = self.value.capacity().saturating_mul(2).max(new_len);
+            let reserve_cap = match max_capacity {
+                Some(max_cap) => target_cap.min(max_cap),
+                None => target_cap,
+            };
+            self.value.reserve_exact(reserve_cap - self.value.len());
+
+            let actual_bytes = self.value.estimated_memory_bytes();
+            if actual_bytes > self.guard.bytes {
+                let delta = actual_bytes - self.guard.bytes;
+                if self.guard.budget.try_reserve_host(delta).is_err() {
+                    self.value.shrink_to(self.value.len());
+                    self.shrink();
+                    return Err(MemoryLimitExceeded);
+                }
+                self.guard.bytes = actual_bytes;
+            }
+        }
+        self.value.extend_from_slice(slice);
+        Ok(())
     }
 }
 

@@ -48,6 +48,10 @@ pub enum SqlError {
     DatabaseBusy,
     #[error("query timed out")]
     QueryTimeout,
+    #[error("query result is too large")]
+    ResultTooLarge,
+    #[error("request is too large")]
+    RequestTooLarge,
     #[error("runtime shutdown")]
     RuntimeShutdown,
     #[error("statement error: {0:?}")]
@@ -70,6 +74,10 @@ pub enum SqlBatchError {
     DatabaseBusy,
     #[error("query timed out")]
     QueryTimeout,
+    #[error("request is too large")]
+    RequestTooLarge,
+    #[error("value is too large")]
+    ValueTooLarge,
     #[error("statement failed: {reason:?}")]
     StatementFailed { reason: String },
     #[error("runtime is being shut down")]

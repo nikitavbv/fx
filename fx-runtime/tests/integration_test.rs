@@ -210,6 +210,20 @@ async fn sql_attach_isolation() {
     assert_eq!("blocked", text);
 }
 
+#[tokio::test]
+async fn sql_oversized_result_does_not_panic() {
+    let client = init_fx_server().await;
+
+    let response = client.get("/test/sql/large-blob").send().await.unwrap();
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap();
+    assert_eq!(200, status, "expected oversized sql query to return a graceful error, got {status}: {body:?}");
+
+    let quick = client.get("/test/sql/quick").send().await.unwrap();
+    assert_eq!(200, quick.status().as_u16());
+    assert_eq!("ok.\n", quick.text().await.unwrap());
+}
+
 /// This test verifies that database behaves correctly in a simple contention scenario:
 /// - we have one expensive write query
 /// - we have a lot of inexpensive reads

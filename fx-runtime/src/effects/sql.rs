@@ -3,15 +3,13 @@ use {
     thiserror::Error,
     futures::FutureExt,
     rusqlite::{Connection, params_from_iter, types::{ValueRef, ToSqlOutput}, ToSql},
-    bytes::Bytes,
-    http_body_util::BodyExt,
     tokio::sync::oneshot,
     fx_types::{capnp, abi_sql_capnp},
     crate::{
         tasks::sql::{SqlTaskBatchError, SqlTaskMigrationError, SqlMessage, SqlExecMessage, SqlBatchMessage, SqlMigrateMessage, SqlController},
-        function::{FunctionId, instance::FunctionInstanceState},
+        function::{FunctionId, instance::FunctionInstanceState, memory_budget::{MemoryBudget, MemoryBudgeted}},
         effects::fetch::FetchProgress,
-        triggers::http::HttpBody,
+        triggers::http::{HttpBody, HttpBodyCollectError},
         definitions::bindings::SqlBindingConfig,
     },
 };
@@ -38,6 +36,10 @@ pub(crate) enum SqlMigrationError {
     DatabaseBusy,
     #[error("query timed out")]
     QueryTimeout,
+    #[error("request is too large")]
+    RequestTooLarge,
+    #[error("value is too large")]
+    ValueTooLarge,
     #[error("failed to read request")]
     FailedToReadRequest,
     #[error("failed to run migration because of incorrect request")]
@@ -64,6 +66,7 @@ impl From<SqlTaskMigrationError> for SqlMigrationError {
         match err {
             SqlTaskMigrationError::DatabaseBusy => Self::DatabaseBusy,
             SqlTaskMigrationError::QueryTimeout => Self::QueryTimeout,
+            SqlTaskMigrationError::ValueTooLarge => Self::ValueTooLarge,
             SqlTaskMigrationError::MigrationExecutionError { message } => Self::MigrationExecutionError { message },
             SqlTaskMigrationError::SqlError { message } => Self::SqlError { message },
             SqlTaskMigrationError::UnknownError => Self::UnknownError,
@@ -80,6 +83,8 @@ pub(crate) enum SqlBatchError {
     DatabaseBusy,
     #[error("query timed out")]
     QueryTimeout,
+    #[error("value is too large")]
+    ValueTooLarge,
     #[error("statement failed: {reason:?}")]
     StatementFailed { reason: String },
     #[error("runtime is being shut down")]
@@ -88,6 +93,8 @@ pub(crate) enum SqlBatchError {
     UnknownError,
     #[error("error in sql task runtime implementation")]
     RuntimeError,
+    #[error("request is too large")]
+    RequestTooLarge,
     #[error("failed to read request")]
     FailedToReadRequest,
 }
@@ -97,6 +104,7 @@ impl From<SqlTaskBatchError> for SqlBatchError {
         match err {
             SqlTaskBatchError::DatabaseBusy => Self::DatabaseBusy,
             SqlTaskBatchError::QueryTimeout => Self::QueryTimeout,
+            SqlTaskBatchError::ValueTooLarge => Self::ValueTooLarge,
             SqlTaskBatchError::StatementFailed { reason } => Self::StatementFailed { reason },
             SqlTaskBatchError::UnknownError => Self::UnknownError,
             SqlTaskBatchError::RuntimeError => Self::RuntimeError,
@@ -278,6 +286,10 @@ pub(crate) enum SqlQueryError {
     DatabaseBusy,
     #[error("query timed out")]
     QueryTimeout,
+    #[error("query result is too large")]
+    ResultTooLarge,
+    #[error("request is too large")]
+    RequestTooLarge,
     #[error("runtime is being shutdown")]
     RuntimeShutdown,
     #[error("failed to read request")]
@@ -300,6 +312,7 @@ impl From<SqlQueryExecutionError> for SqlQueryError {
         match value {
             SqlQueryExecutionError::DatabaseBusy => Self::DatabaseBusy,
             SqlQueryExecutionError::QueryTimeout => Self::QueryTimeout,
+            SqlQueryExecutionError::ResultTooLarge => Self::ResultTooLarge,
             SqlQueryExecutionError::StatementError(reason) => Self::StatementError(reason),
             SqlQueryExecutionError::TextValueDecodeError => Self::TextValueDecodeError,
             SqlQueryExecutionError::UnknownError => Self::UnknownError,
@@ -315,6 +328,8 @@ pub(crate) enum SqlQueryExecutionError {
     DatabaseBusy,
     #[error("query timed out")]
     QueryTimeout,
+    #[error("query result is too large")]
+    ResultTooLarge,
     #[error("sql statement error: {0:?}")]
     StatementError(String),
     #[error("failed to convert database text value to utf8 string")]
@@ -325,16 +340,20 @@ pub(crate) enum SqlQueryExecutionError {
     RuntimeError,
 }
 
-pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Request<HttpBody>, fetch_progress: Rc<RefCell<FetchProgress>>) -> futures::future::LocalBoxFuture<'static, http::Response<HttpBody>> {
+pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Request<MemoryBudgeted<HttpBody>>, fetch_progress: Rc<RefCell<FetchProgress>>) -> futures::future::LocalBoxFuture<'static, http::Response<HttpBody>> {
     match req.uri().path() {
         "/exec" => {
             let function_id = state.function_id.clone();
             let tenant_id = state.tenant_id.clone();
             let bindings = state.bindings.sql.clone();
             let sql_tx = state.runtime_services.sql.clone();
+            let memory_budget = state.memory_budget.clone();
 
             async move {
-                let exec_result = handle_exec_request(function_id, tenant_id, bindings, sql_tx, req).await;
+                let exec_result = match handle_exec_request(function_id, tenant_id, bindings, sql_tx, memory_budget, req).await {
+                    Ok(rows) if !rows_fit_in_capnp(&rows) => Err(SqlQueryError::ResultTooLarge),
+                    other => other,
+                };
 
                 let mut message = capnp::message::Builder::new_default();
                 let sql_exec_result_message = message.init_root::<abi_sql_capnp::sql_exec_result::Builder>();
@@ -363,6 +382,8 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
                             SqlQueryError::BindingNotFound => response_error.set_binding_not_found(()),
                             SqlQueryError::DatabaseBusy => response_error.set_database_busy(()),
                             SqlQueryError::QueryTimeout => response_error.set_query_timeout(()),
+                            SqlQueryError::ResultTooLarge => response_error.set_result_too_large(()),
+                            SqlQueryError::RequestTooLarge => response_error.set_request_too_large(()),
                             SqlQueryError::RuntimeShutdown => response_error.set_runtime_shutdown(()),
                             SqlQueryError::FailedToReadRequest => response_error.set_failed_to_read_request(()),
                             SqlQueryError::BadRequest => response_error.set_bad_request(()),
@@ -384,11 +405,12 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
             let tenant_id = state.tenant_id.clone();
             let bindings = state.bindings.sql.clone();
             let sql_controller = state.runtime_services.sql.clone();
+            let memory_budget = state.memory_budget.clone();
 
             async move {
                 *fetch_progress.borrow_mut() = FetchProgress::TaskStarted;
 
-                let migrate_result = handle_migrate_request(function_id, tenant_id, bindings, sql_controller, req, fetch_progress).await;
+                let migrate_result = handle_migrate_request(function_id, tenant_id, bindings, sql_controller, memory_budget, req, fetch_progress).await;
 
                 let mut message = capnp::message::Builder::new_default();
 
@@ -404,6 +426,8 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
                         match err {
                             SqlMigrationError::DatabaseBusy => response_error.set_database_busy(()),
                             SqlMigrationError::QueryTimeout => response_error.set_query_timeout(()),
+                            SqlMigrationError::RequestTooLarge => response_error.set_request_too_large(()),
+                            SqlMigrationError::ValueTooLarge => response_error.set_value_too_large(()),
                             SqlMigrationError::FailedToReadRequest => response_error.set_failed_to_read_request(()),
                             SqlMigrationError::BadRequest => response_error.set_bad_request(()),
                             SqlMigrationError::BindingNotFound => response_error.set_binding_not_found(()),
@@ -431,9 +455,13 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
             let tenant_id = state.tenant_id.clone();
             let bindings = state.bindings.sql.clone();
             let sql_tx = state.runtime_services.sql.clone();
+            let memory_budget = state.memory_budget.clone();
 
             async move {
-                let bytes = req.into_body().collect().await.map_err(|_| SqlBatchError::FailedToReadRequest).map(|v| v.to_bytes());
+                let bytes = HttpBody::collect_budgeted(req.into_body(), &memory_budget).await.map_err(|err| match err {
+                    HttpBodyCollectError::MemoryLimitExceeded => SqlBatchError::RequestTooLarge,
+                    HttpBodyCollectError::ReadFailed => SqlBatchError::FailedToReadRequest,
+                });
 
                 let request_reader = bytes.as_ref()
                     .map_err(|err| err.clone())
@@ -518,6 +546,8 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
                             SqlBatchError::RuntimeShutdown => response_error.set_runtime_shutdown(()),
                             SqlBatchError::UnknownError => response_error.set_unknown_error(()),
                             SqlBatchError::RuntimeError => response_error.set_runtime_error(()),
+                            SqlBatchError::RequestTooLarge => response_error.set_request_too_large(()),
+                            SqlBatchError::ValueTooLarge => response_error.set_value_too_large(()),
                             SqlBatchError::FailedToReadRequest => response_error.set_bad_request(()),
                         }
                     }
@@ -536,8 +566,11 @@ pub(crate) fn handle_sql_request(state: &FunctionInstanceState, req: http::Reque
     }
 }
 
-async fn handle_exec_request(function_id: FunctionId, tenant_id: String, bindings: HashMap<String, SqlBindingConfig>, sql_tx: SqlController, req: http::Request<HttpBody>) -> Result<Vec<SqlRow>, SqlQueryError> {
-    let bytes: Bytes = req.into_body().collect().await.map_err(|_| SqlQueryError::FailedToReadRequest)?.to_bytes();
+async fn handle_exec_request(function_id: FunctionId, tenant_id: String, bindings: HashMap<String, SqlBindingConfig>, sql_tx: SqlController, memory_budget: MemoryBudget, req: http::Request<MemoryBudgeted<HttpBody>>) -> Result<Vec<SqlRow>, SqlQueryError> {
+    let bytes = HttpBody::collect_budgeted(req.into_body(), &memory_budget).await.map_err(|err| match err {
+        HttpBodyCollectError::MemoryLimitExceeded => SqlQueryError::RequestTooLarge,
+        HttpBodyCollectError::ReadFailed => SqlQueryError::FailedToReadRequest,
+    })?;
 
     let request_reader = capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), capnp::message::ReaderOptions::default())
         .map_err(|_| SqlQueryError::FailedToReadRequest)?;
@@ -589,10 +622,11 @@ async fn handle_exec_request(function_id: FunctionId, tenant_id: String, binding
     }
 }
 
-async fn handle_migrate_request(function_id: FunctionId, tenant_id: String, bindings: HashMap<String, SqlBindingConfig>, sql_controller: SqlController, req: http::Request<HttpBody>, fetch_progress: Rc<RefCell<FetchProgress>>) -> Result<(), SqlMigrationError> {
-    let bytes: Bytes = req.into_body().collect().await
-        .map_err(|_| SqlMigrationError::FailedToReadRequest)?
-        .to_bytes();
+async fn handle_migrate_request(function_id: FunctionId, tenant_id: String, bindings: HashMap<String, SqlBindingConfig>, sql_controller: SqlController, memory_budget: MemoryBudget, req: http::Request<MemoryBudgeted<HttpBody>>, fetch_progress: Rc<RefCell<FetchProgress>>) -> Result<(), SqlMigrationError> {
+    let bytes = HttpBody::collect_budgeted(req.into_body(), &memory_budget).await.map_err(|err| match err {
+        HttpBodyCollectError::MemoryLimitExceeded => SqlMigrationError::RequestTooLarge,
+        HttpBodyCollectError::ReadFailed => SqlMigrationError::FailedToReadRequest,
+    })?;
 
     *fetch_progress.borrow_mut() = FetchProgress::BodyCollected;
 
@@ -652,4 +686,27 @@ async fn handle_migrate_request(function_id: FunctionId, tenant_id: String, bind
         Ok(None) => Err(SqlMigrationError::BindingNotFound),
         Err(err) => Err(err),
     }
+}
+
+fn rows_fit_in_capnp(rows: &[SqlRow]) -> bool {
+    const CAPNP_MAX_LIST_ELEMENTS: usize = (1 << 29) - 1;
+    const CAPNP_MAX_TEXT_BYTES: usize = CAPNP_MAX_LIST_ELEMENTS - 1;
+    const CAPNP_SQL_VALUE_WORDS: usize = 3;
+
+    if rows.len() > CAPNP_MAX_LIST_ELEMENTS {
+        return false;
+    }
+    for row in rows {
+        if row.columns.len().saturating_mul(CAPNP_SQL_VALUE_WORDS) > CAPNP_MAX_LIST_ELEMENTS {
+            return false;
+        }
+        for value in &row.columns {
+            match value {
+                SqlValue::Text(v) if v.len() > CAPNP_MAX_TEXT_BYTES => return false,
+                SqlValue::Blob(v) if v.len() > CAPNP_MAX_LIST_ELEMENTS => return false,
+                _ => {}
+            }
+        }
+    }
+    true
 }

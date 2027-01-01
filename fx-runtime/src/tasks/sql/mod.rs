@@ -16,13 +16,15 @@ use {
     crate::{
         definitions::bindings::{SqlBindingConfig, SqlBindingConfigLocation},
         effects::sql::{SqlValue, SqlQueryExecutionError, SqlRow},
-        function::FunctionId,
+        function::{FunctionId, memory_budget::EstimateMemoryUsage},
     },
 };
 
 pub(crate) use self::controller::SqlController;
 
 mod controller;
+
+const MAX_SQL_RESULT_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) enum SqlMessage {
@@ -85,6 +87,8 @@ pub(crate) enum SqlTaskMigrationError {
     DatabaseBusy,
     #[error("query timed out")]
     QueryTimeout,
+    #[error("value is too large")]
+    ValueTooLarge,
     #[error("migration execution error: {message:?}")]
     MigrationExecutionError {
         message: Option<String>,
@@ -105,6 +109,8 @@ pub(crate) enum SqlTaskBatchError {
     DatabaseBusy,
     #[error("query timed out")]
     QueryTimeout,
+    #[error("value is too large")]
+    ValueTooLarge,
     #[error("statement failed: {reason:?}")]
     StatementFailed { reason: String },
     #[error("unknown error in sql task")]
@@ -293,6 +299,10 @@ fn handle_sql_message(
                     Ok(connection)
                 })
                 .and_then(|connection| {
+                    connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_SQL_RESULT_BYTES as i32).map_err(|err| {
+                        error!("failed to set sqlite length limit: {err:?}");
+                        SqlConnectionInitError::RuntimeError
+                    })?;
                     connection.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0).map_err(|err| {
                         error!("failed to set sqlite attach limit: {err:?}");
                         SqlConnectionInitError::RuntimeError
@@ -344,6 +354,8 @@ fn handle_sql_message(
                             SqlQueryExecutionError::QueryTimeout
                         } else if is_database_busy_error(&err) {
                             SqlQueryExecutionError::DatabaseBusy
+                        } else if is_too_big_error(&err) {
+                            SqlQueryExecutionError::ResultTooLarge
                         } else if let Some(statement_error) = is_statement_error(&err) {
                             SqlQueryExecutionError::StatementError(statement_error.clone())
                         } else {
@@ -361,6 +373,8 @@ fn handle_sql_message(
                             SqlQueryExecutionError::QueryTimeout
                         } else if is_database_busy_error(&err) {
                             SqlQueryExecutionError::DatabaseBusy
+                        } else if is_too_big_error(&err) {
+                            SqlQueryExecutionError::ResultTooLarge
                         } else {
                             error!("failed to create sql query: {err:?}");
                             SqlQueryExecutionError::UnknownError
@@ -368,6 +382,7 @@ fn handle_sql_message(
                     }
                 };
 
+                let mut total_result_bytes = 0usize;
                 let mut result_rows = Vec::new();
                 'rows_loop: loop {
                     let row = match rows.next() {
@@ -378,6 +393,8 @@ fn handle_sql_message(
                                 SqlQueryExecutionError::QueryTimeout
                             } else if is_database_busy_error(&err) {
                                 SqlQueryExecutionError::DatabaseBusy
+                            } else if is_too_big_error(&err) {
+                                SqlQueryExecutionError::ResultTooLarge
                             } else {
                                 error!("unexpected error when reading rows from query response: {err:?}");
                                 SqlQueryExecutionError::UnknownError
@@ -385,7 +402,12 @@ fn handle_sql_message(
                         }
                     };
 
-                    let mut row_columns = Vec::new();
+                    total_result_bytes = total_result_bytes.saturating_add(std::mem::size_of::<SqlRow>());
+                    if total_result_bytes > MAX_SQL_RESULT_BYTES {
+                        break 'rows_loop Err(SqlQueryExecutionError::ResultTooLarge);
+                    }
+
+                    let mut row_columns = Vec::with_capacity(result_columns);
                     for column in 0..result_columns {
                         let column = match row.get_ref(column) {
                             Ok(v) => v,
@@ -394,6 +416,11 @@ fn handle_sql_message(
                                 break 'rows_loop Err(SqlQueryExecutionError::UnknownError);
                             },
                         };
+
+                        total_result_bytes = total_result_bytes.saturating_add(column.estimated_memory_bytes());
+                        if total_result_bytes > MAX_SQL_RESULT_BYTES {
+                            break 'rows_loop Err(SqlQueryExecutionError::ResultTooLarge);
+                        }
 
                         row_columns.push(match column {
                             ValueRef::Null => SqlValue::Null,
@@ -455,6 +482,10 @@ fn handle_sql_message(
                         },
                         Err(err) if is_database_busy_error(&err) => {
                             execution_result = Err(SqlTaskBatchError::DatabaseBusy);
+                            break;
+                        },
+                        Err(err) if is_too_big_error(&err) => {
+                            execution_result = Err(SqlTaskBatchError::ValueTooLarge);
                             break;
                         },
                         Err(rusqlite::Error::SqliteFailure(_, Some(reason))) => {
@@ -520,6 +551,7 @@ fn handle_sql_message(
                                     Err(SqlTaskMigrationError::DatabaseBusy)
                                 },
                                 rusqlite::ErrorCode::OperationInterrupted => Err(SqlTaskMigrationError::QueryTimeout),
+                                rusqlite::ErrorCode::TooBig => Err(SqlTaskMigrationError::ValueTooLarge),
                                 rusqlite::ErrorCode::Unknown => Err(SqlTaskMigrationError::MigrationExecutionError {
                                     message,
                                 }),
@@ -816,6 +848,10 @@ fn is_database_busy_error(err: &rusqlite::Error) -> bool {
         None => return false,
     };
     error_code == rusqlite::ErrorCode::DatabaseBusy || error_code == rusqlite::ErrorCode::DatabaseLocked
+}
+
+fn is_too_big_error(err: &rusqlite::Error) -> bool {
+    err.sqlite_error_code() == Some(rusqlite::ErrorCode::TooBig)
 }
 
 fn is_statement_error(err: &rusqlite::Error) -> Option<&String> {

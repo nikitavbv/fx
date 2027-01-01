@@ -52,7 +52,7 @@ use {
     crate::{
         function::{
             instance::FunctionInstanceState,
-            memory_budget::MemoryLimitExceeded,
+            memory_budget::{MemoryBudgeted, MemoryLimitExceeded},
             abi::function_memory::FunctionMemoryAccessError
         },
         resources::{
@@ -822,27 +822,32 @@ pub(super) fn fx_fetch_handler(
     let body = match body {
         Err(err) => Err(err),
         Ok(body) => match body {
-            abi_http_capnp::http_body::body::Which::Empty(_) => Ok(HttpBody::for_stream(futures::stream::empty().boxed())),
+            abi_http_capnp::http_body::body::Which::Empty(_) => match caller.data().memory_budget.try_wrap(HttpBody::for_stream(futures::stream::empty().boxed())) {
+                Ok(v) => Ok(v),
+                Err(MemoryLimitExceeded) => return FetchResultCode::MemoryLimitExceeded as u64,
+            },
             abi_http_capnp::http_body::body::Which::Bytes(v) => match v {
-                Ok(v) => match caller.data().memory_budget.try_wrap(v.to_vec()) {
-                    Ok(v) => Ok(HttpBody::for_bytes(Bytes::from_owner(v))),
+                Ok(v) => match caller.data().memory_budget.try_wrap(HttpBody::for_bytes(Bytes::from(v.to_vec()))) {
+                    Ok(v) => Ok(v),
                     Err(MemoryLimitExceeded) => return FetchResultCode::MemoryLimitExceeded as u64,
                 },
                 Err(_) => Err(FetchResultError::BadRequest),
             },
             abi_http_capnp::http_body::body::Which::HostResource(v) =>
                 caller.data_mut().resource_set.http_bodies.remove(v.into())
-                    .ok_or(FetchResultError::BodyHostResourceIdNotFound)
-                    .map(|body| HttpBody::for_stream(BodyStream::new(body)
-                        .filter_map(|result| async {
-                            match result {
-                                Ok(frame) => frame.into_data().ok().map(Ok),
-                                Err(_) => Some(Err(HttpStreamError::FunctionRequestBodyStreamError)),
-                            }
-                        }).boxed())),
-            abi_http_capnp::http_body::body::Which::FunctionStream(resource_id) => caller.data_mut().self_instance.upgrade()
-                .ok_or(FetchResultError::InternalRuntimeAssertionError)
-                .map(|instance| HttpBody::for_function_stream(caller.data().runtime_services.local_worker.clone(), instance, resource_id.into(), caller.data().current_request_id.clone())),
+                    .ok_or(FetchResultError::BodyHostResourceIdNotFound),
+            abi_http_capnp::http_body::body::Which::FunctionStream(resource_id) => match caller.data_mut().self_instance.upgrade() {
+                Some(instance) => match caller.data().memory_budget.try_wrap(HttpBody::for_function_stream(
+                    caller.data().runtime_services.local_worker.clone(),
+                    instance,
+                    resource_id.into(),
+                    caller.data().current_request_id.clone(),
+                )) {
+                    Ok(v) => Ok(v),
+                    Err(MemoryLimitExceeded) => return FetchResultCode::MemoryLimitExceeded as u64,
+                },
+                None => Err(FetchResultError::InternalRuntimeAssertionError),
+            },
         },
     };
 
@@ -856,7 +861,11 @@ pub(super) fn fx_fetch_handler(
                 let response_rx = match (outgoing_request, body) {
                     (Err(err), _) => Err(err),
                     (_, Err(err)) => Err(err),
-                    (Ok(outgoing_request), Ok(body)) => Ok(caller.data().runtime_services.local_worker.invoke_function(function_binding.function_id.clone(), outgoing_request, Some(body)).boxed_local()),
+                    (Ok(outgoing_request), Ok(body)) => Ok(caller.data().runtime_services.local_worker.invoke_function(
+                        function_binding.function_id.clone(),
+                        outgoing_request,
+                        Some(budgeted_body_to_stream(body)),
+                    ).boxed_local()),
                 };
 
                 async move { response_rx?.await.map_err(FetchResultError::from) }.boxed_local()
@@ -865,8 +874,8 @@ pub(super) fn fx_fetch_handler(
 
                 let response_future = match request {
                     Ok(request) => match request_host.as_str() {
-                        "blob.fx.internal" => handle_blob_request(caller.data(), request),
-                        "kv.fx.internal" => handle_kv_request(caller.data(), request),
+                        "blob.fx.internal" => handle_blob_request(caller.data(), request.map(budgeted_body_to_stream)),
+                        "kv.fx.internal" => handle_kv_request(caller.data(), request.map(budgeted_body_to_stream)),
                         _ => handle_sql_request(caller.data(), request, progress.clone()),
                     }.map(Ok).boxed_local(),
                     Err(err) => std::future::ready(Err(err)).boxed_local(),
@@ -1178,6 +1187,16 @@ fn write_result<T: zerocopy::IntoBytes + zerocopy::Immutable>(
     let mut context = caller.as_context_mut();
     let mut view = memory.view_mut(&mut context);
     view.write_struct(addr, value).map_err(|_| WriteResultError::OutOfBounds)
+}
+
+fn budgeted_body_to_stream(body: MemoryBudgeted<HttpBody>) -> HttpBody {
+    HttpBody::for_stream(BodyStream::new(body)
+        .filter_map(|result| async {
+            match result {
+                Ok(frame) => frame.into_data().ok().map(Ok),
+                Err(_) => Some(Err(HttpStreamError::FunctionRequestBodyStreamError)),
+            }
+        }).boxed())
 }
 
 struct AbortOnDrop(tokio::task::AbortHandle);

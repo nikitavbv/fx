@@ -25,6 +25,8 @@ struct SqlExecError {
         badRequest @7 :Void;
         failedToReadRequest @8 :Void;
         queryTimeout @9 :Void;
+        resultTooLarge @10 :Void;
+        requestTooLarge @11 :Void;
     }
 }
 
@@ -56,6 +58,8 @@ struct SqlMigrateError {
         badRequest @7 :Void;
         failedToReadRequest @8 :Void;
         queryTimeout @9 :Void;
+        requestTooLarge @10 :Void;
+        valueTooLarge @11 :Void;
     }
 }
 
@@ -86,6 +90,8 @@ struct SqlBatchError {
         runtimeError @5 :Void;
         badRequest @6 :Void;
         queryTimeout @7 :Void;
+        requestTooLarge @8 :Void;
+        valueTooLarge @9 :Void;
     }
 }
 

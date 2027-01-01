@@ -48,6 +48,8 @@ impl Migrations {
                 abi_sql_capnp::sql_migrate_error::error::Which::BindingNotFound(_) => SqlMigrationError::BindingNotFound,
                 abi_sql_capnp::sql_migrate_error::error::Which::DatabaseBusy(_) => SqlMigrationError::DatabaseBusy,
                 abi_sql_capnp::sql_migrate_error::error::Which::QueryTimeout(_) => SqlMigrationError::QueryTimeout,
+                abi_sql_capnp::sql_migrate_error::error::Which::RequestTooLarge(_) => SqlMigrationError::RequestTooLarge,
+                abi_sql_capnp::sql_migrate_error::error::Which::ValueTooLarge(_) => SqlMigrationError::ValueTooLarge,
                 abi_sql_capnp::sql_migrate_error::error::Which::FailedToReadRequest(()) => SqlMigrationError::RuntimeError,
                 abi_sql_capnp::sql_migrate_error::error::Which::BadRequest(_) => SqlMigrationError::InternalSdkError,
                 abi_sql_capnp::sql_migrate_error::error::Which::ExecutionError(error) => SqlMigrationError::MigrationExecutionError {
@@ -99,6 +101,12 @@ pub enum SqlMigrationError {
 
     #[error("query timed out")]
     QueryTimeout,
+
+    #[error("request is too large")]
+    RequestTooLarge,
+
+    #[error("value is too large")]
+    ValueTooLarge,
 
     #[error("failed to execute sql migration: {message:?}")]
     MigrationExecutionError { message: Option<String> },

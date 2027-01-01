@@ -72,6 +72,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/http/body", post(test_http_body))
             .route("/test/http/pending-forever", get(test_pending_forever))
             .route("/test/sql/simple", get(test_sql_simple))
+            .route("/test/sql/large-blob", get(test_sql_large_blob))
             .route("/test/sql/attach-isolation", get(test_sql_attach_isolation))
             .route("/test/sql/migrate", get(test_sql_migrate))
             .route("/test/sql/slow", get(test_sql_slow))
@@ -195,6 +196,22 @@ async fn test_sql_simple() -> String {
     let res: u64 = database.exec(SqlQuery::new("select sum(v) from test_sql_simple")).await.unwrap().into_rows().first().unwrap().columns.first().unwrap().try_into().unwrap();
     database.exec(SqlQuery::new("drop table test_sql_simple")).await.unwrap();
     res.to_string()
+}
+
+async fn test_sql_large_blob() -> (StatusCode, String) {
+    let database = fx::sql("app");
+    for query in [
+        "select zeroblob(600000000)",
+        "select hex(zeroblob(20000000))",
+        "with recursive cnt(x) as (values(1) union all select x + 1 from cnt where x < 48) select zeroblob(1048576) from cnt",
+    ] {
+        match database.exec(SqlQuery::new(query)).await {
+            Ok(_) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("expected oversized sql query to fail: {query}")),
+            Err(SqlError::ResultTooLarge) => {}
+            Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("unexpected sql error for {query}: {err:?}")),
+        }
+    }
+    (StatusCode::OK, "ok".to_owned())
 }
 
 async fn test_sql_attach_isolation() -> (StatusCode, String) {
