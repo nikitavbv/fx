@@ -74,6 +74,7 @@ pub async fn http(mut req: HttpRequest) -> HttpResponse {
             .route("/test/sql/simple", get(test_sql_simple))
             .route("/test/sql/large-blob", get(test_sql_large_blob))
             .route("/test/sql/attach-isolation", get(test_sql_attach_isolation))
+            .route("/test/sql/pragma-isolation", get(test_sql_pragma_isolation))
             .route("/test/sql/migrate", get(test_sql_migrate))
             .route("/test/sql/slow", get(test_sql_slow))
             .route("/test/sql/quick", get(test_sql_quick))
@@ -225,6 +226,40 @@ async fn test_sql_attach_isolation() -> (StatusCode, String) {
         Err(SqlError::StatementError(msg)) if msg.contains("not authorized") => (StatusCode::OK, "blocked".to_owned()),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, format!("unexpected error: {err:?}")),
         Ok(_) => (StatusCode::INTERNAL_SERVER_ERROR, "attach succeeded".to_owned()),
+    }
+}
+
+async fn test_sql_pragma_isolation() -> (StatusCode, String) {
+    let database = fx::sql("attach-source");
+    for query in [
+        "PRAGMA hard_heap_limit=1",
+        "PRAGMA SOFT_HEAP_LIMIT=1",
+        "PRAGMA temp_store_directory='/tmp'",
+        "PRAGMA data_store_directory='/tmp'",
+        "PRAGMA writable_schema=ON",
+        "PRAGMA trusted_schema=ON",
+        "PRAGMA threads=4",
+        "PRAGMA journal_mode=OFF",
+        "PRAGMA page_size=8192",
+    ] {
+        match database.exec(SqlQuery::new(query)).await {
+            Err(SqlError::StatementError(msg)) if msg.contains("not authorized") => {}
+            Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("unexpected error for {query}: {err:?}")),
+            Ok(_) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("pragma succeeded: {query}")),
+        }
+    }
+    for query in [
+        "PRAGMA foreign_keys=ON",
+        "PRAGMA table_list",
+        "PRAGMA user_version=7",
+    ] {
+        if let Err(err) = database.exec(SqlQuery::new(query)).await {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("allowed pragma failed {query}: {err:?}"));
+        }
+    }
+    match database.exec(SqlQuery::new("select 1")).await {
+        Ok(_) => (StatusCode::OK, "blocked".to_owned()),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, format!("sql broken after pragma attempts: {err:?}")),
     }
 }
 

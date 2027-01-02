@@ -211,6 +211,16 @@ async fn sql_attach_isolation() {
 }
 
 #[tokio::test]
+async fn sql_pragma_isolation() {
+    let client = init_fx_server().await;
+    let response = client.get("/test/sql/pragma-isolation").send().await.unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert!(status.is_success(), "Expected success but got: {}", text);
+    assert_eq!("blocked", text);
+}
+
+#[tokio::test]
 async fn sql_oversized_result_does_not_panic() {
     let client = init_fx_server().await;
 

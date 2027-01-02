@@ -309,9 +309,11 @@ fn handle_sql_message(
                     })?;
                     connection
                         .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
-                            AuthAction::Attach { .. } | AuthAction::Detach { .. } => {
-                                Authorization::Deny
-                            }
+                            AuthAction::Pragma { pragma_name, pragma_value }
+                                if is_allowed_pragma(pragma_name, pragma_value) => Authorization::Allow,
+                            AuthAction::Attach { .. }
+                            | AuthAction::Detach { .. }
+                            | AuthAction::Pragma { .. } => Authorization::Deny,
                             _ => Authorization::Allow,
                         }))
                         .map_err(|err| {
@@ -823,6 +825,29 @@ fn with_progress_handler<T: 'static>(
     let _ = connection.progress_handler(0, None::<fn() -> bool>);
     if let Ok(response) = Rc::try_unwrap(response) {
         let _ = response.send(result);
+    }
+}
+
+fn is_allowed_pragma(name: &str, value: Option<&str>) -> bool {
+    match name.to_ascii_lowercase().as_str() {
+        "data_version" | "page_size" | "encoding" | "table_list" => value.is_none(),
+        "case_sensitive_like"
+        | "foreign_keys"
+        | "defer_foreign_keys"
+        | "ignore_check_constraints"
+        | "legacy_alter_table"
+        | "recursive_triggers"
+        | "reverse_unordered_selects" => value.is_none_or(|v| {
+            ["true", "false", "yes", "no", "on", "off", "1", "0"]
+                .iter()
+                .any(|boolean| v.eq_ignore_ascii_case(boolean))
+        }),
+        "table_info" | "table_xinfo" | "foreign_key_list" | "index_info" | "index_list" | "index_xinfo" => {
+            value.is_some()
+        }
+        "foreign_key_check" | "quick_check" => true,
+        "optimize" | "user_version" => value.is_none_or(|v| v.parse::<i64>().is_ok()),
+        _ => false,
     }
 }
 
